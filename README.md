@@ -86,7 +86,7 @@ yang sedang jalan; memori privatnya tetap ±13 kali rpad. Di ARM 32-bit angka ke
 
 | | rpad |
 |---|---|
-| Biner | 695 KB (statis, musl, ARMv6, tanpa instruksi ARMv7 yang dijalankan) |
+| Biner | 724 KB dari Actions, 695 KB build lokal (statis, musl, ARMv6) |
 | Berkas kecil | 12,1 MB (≈3 MB di atas lantai QEMU) |
 | Berkas 4 MB, setelah gulir + ketik + ganti 4.400 kata | 16,4 MB (≈7 MB di atas lantai) |
 
