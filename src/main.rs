@@ -516,11 +516,19 @@ impl App {
                 }
             }
             PK::Goto => {
-                if let Ok(n) = text.trim().parse::<usize>() {
-                    let d = self.doc();
+                let d = self.doc();
+                let (line, col) = text.trim().split_once(':')
+                    .map(|(l, c)| (l.trim().parse::<usize>().ok(), c.trim().parse::<usize>().ok()))
+                    .unwrap_or((text.trim().parse::<usize>().ok(), None));
+                if let Some(n) = line {
                     let l = n.max(1).min(d.buf.line_count()) - 1;
-                    let p = d.buf.line_start(l);
+                    let p = match col {
+                        Some(c) => d.pos_at(l, c.saturating_sub(1)),
+                        None => d.buf.line_start(l),
+                    };
                     d.goto(p, false);
+                } else {
+                    self.msg = "Format tujuan: baris atau baris:kolom".into();
                 }
             }
             _ => {}
@@ -1122,12 +1130,18 @@ impl App {
         fb.rect(0, by, w, lay.stath, BAR);
         fb.rect(0, by, w, 1, BORDER);
         let ty = by + 3;
+        let selection = sel.map(|(a, b)| {
+            let bytes = b - a;
+            let lines = d.buf.line_of(b.saturating_sub(1)) - d.buf.line_of(a) + 1;
+            format!("  Seleksi: {bytes} byte, {lines} baris")
+        }).unwrap_or_default();
         let right = format!(
-            "Br {}, Kl {}  {}  {}  UTF-8",
+            "Br {}, Kl {}  {}  {}  UTF-8{}",
             cl + 1,
             d.col_of(d.cur) + 1,
             d.lang.name,
-            if d.crlf { "CRLF" } else { "LF" }
+            if d.crlf { "CRLF" } else { "LF" },
+            selection
         );
         let rw = right.chars().count() as i32 * f.cw;
         f.text(fb, w - rw - 8, ty, &right, 0x404040, rw + 2);
@@ -1137,7 +1151,7 @@ impl App {
                 PK::Repl1 => "Ganti, cari: ",
                 PK::Repl2 => "Ganti dengan: ",
                 PK::ReplAsk => "Ganti ini? Enter/y=ya  n=lewati  a=semua  Esc=selesai",
-                PK::Goto => "Ke baris: ",
+                PK::Goto => "Ke baris atau baris:kolom: ",
                 PK::AskClose(_) => "Simpan perubahan? y=simpan  n=buang  Esc=batal",
                 PK::AskQuit => "Ada berkas belum disimpan. y=simpan semua  n=keluar tanpa simpan  Esc=batal",
                 PK::AskReload => "Buang perubahan dan muat ulang dari disk? y=ya  n=tidak",
@@ -1196,7 +1210,7 @@ Sunting
 Cari
   Ctrl+F  cari bertahap (huruf kecil semua = tidak peka huruf besar)
   F3 / Shift+F3  berikut / sebelumnya                   Ctrl+H  ganti
-  Ctrl+G  ke baris          Ctrl+E  ke pasangan kurung
+  Ctrl+G  ke baris atau baris:kolom  Ctrl+E  ke pasangan kurung
 
 Tampilan
   Ctrl+= / Ctrl+- / Ctrl+0  ukuran font                 menu Tampilan: nomor baris,
