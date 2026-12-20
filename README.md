@@ -25,7 +25,7 @@ Biner statis ARMv6, tanpa dependensi pustaka. Butuh font monospace DejaVu.
 V=nightly   # atau tag rilis, mis. v0.1.0
 B=https://github.com/dev-sutriadi/oldraspi-text-editor/releases/download/$V
 curl -LO $B/rpad-armv6-musl -O $B/SHA256SUMS -O $B/rpad.desktop
-sha256sum -c SHA256SUMS --ignore-missing
+sha256sum -c SHA256SUMS
 sudo install -m755 rpad-armv6-musl /usr/local/bin/rpad
 sudo install -m644 rpad.desktop /usr/share/applications/rpad.desktop
 rpad catatan.txt     # atau: rpad a.c b.h (tiap berkas satu tab)
