@@ -1,0 +1,1284 @@
+//! rpad: editor teks ringan. Render CPU, ditampilkan lewat X11 (x11rb murni Rust).
+mod buffer;
+mod doc;
+mod gfx;
+mod syntax;
+
+use doc::{Doc, Kind};
+use gfx::{Fb, Font, Out};
+use std::path::{Path, PathBuf};
+use syntax::Tok;
+use x11rb::connection::Connection;
+use x11rb::protocol::xproto::*;
+use x11rb::protocol::Event;
+use x11rb::wrapper::ConnectionExt as _;
+use x11rb::NONE;
+
+x11rb::atom_manager! {
+    Atoms: AtomsCookie {
+        CLIPBOARD, UTF8_STRING, TARGETS, TEXT, INCR, RPAD_SEL, WM_PROTOCOLS, WM_DELETE_WINDOW,
+        _NET_WM_NAME, TIMESTAMP, MULTIPLE,
+    }
+}
+
+const BG: u32 = 0xffffff;
+const FG: u32 = 0x1e1e1e;
+const BAR: u32 = 0xe6e6e6;
+const BORDER: u32 = 0xc4c4c4;
+const DIM: u32 = 0x8a8a8a;
+const GUT: u32 = 0xf2f2f2;
+const CURLINE: u32 = 0xf6f6ec;
+const SELBG: u32 = 0xb4d0f4;
+const TABACT: u32 = 0xffffff;
+const ACCENT: u32 = 0x3070c0;
+
+fn tok_color(t: Tok) -> u32 {
+    match t {
+        Tok::Text => FG,
+        Tok::Kw => 0x1d4fa8,
+        Tok::Ty => 0x00808a,
+        Tok::Str => 0xa8380e,
+        Tok::Com => 0x6a8a5a,
+        Tok::Num => 0x8a2ca0,
+        Tok::Pre => 0x8a6a00,
+    }
+}
+
+#[derive(PartialEq, Clone, Copy)]
+enum PK {
+    Open,
+    SaveAs { close: bool },
+    Find,
+    Repl1,
+    Repl2,
+    ReplAsk,
+    Goto,
+    AskClose(usize),
+    AskQuit,
+}
+
+struct Prompt {
+    kind: PK,
+    text: String,
+    fresh: bool,
+    origin: usize,
+}
+
+enum Req {
+    OwnClipboard,
+    OwnPrimary,
+    Paste(Atom),
+}
+
+struct IncrOut {
+    win: Window,
+    prop: Atom,
+    ty: Atom,
+    data: Vec<u8>,
+    off: usize,
+}
+
+struct App {
+    docs: Vec<Doc>,
+    act: usize,
+    prompt: Option<Prompt>,
+    msg: String,
+    clip: Option<Vec<u8>>,
+    own_primary: bool,
+    last_find: String,
+    last_repl: String,
+    reqs: Vec<Req>,
+    tabw: usize,
+    spaces: bool,
+    quit: bool,
+    tab_rects: Vec<(i32, i32)>,
+    line: Vec<u8>,
+    toks: Vec<Tok>,
+}
+
+struct Layout {
+    tabh: i32,
+    stath: i32,
+    gutter: i32,
+    rows: usize,
+    cols: usize,
+}
+const SB: i32 = 8;
+const PAD: i32 = 4;
+
+impl App {
+    fn doc(&mut self) -> &mut Doc {
+        &mut self.docs[self.act]
+    }
+    fn layout(&self, f: &Font, fb: &Fb) -> Layout {
+        let tabh = f.lh + 8;
+        let stath = f.lh + 6;
+        let n = self.docs[self.act].buf.line_count();
+        let digits = (n.max(1) as f64).log10() as i32 + 1;
+        let gutter = (digits.max(3) + 1) * f.cw + 6;
+        let rows = ((fb.h - tabh - stath) / f.lh).max(1) as usize;
+        let cols = ((fb.w - gutter - PAD - SB) / f.cw).max(1) as usize;
+        Layout { tabh, stath, gutter, rows, cols }
+    }
+    fn indent_unit(&self) -> Vec<u8> {
+        if self.spaces { vec![b' '; self.tabw] } else { vec![b'\t'] }
+    }
+
+    fn open_path(&mut self, p: &Path) {
+        let p = if p.is_absolute() { p.to_path_buf() } else { std::env::current_dir().unwrap_or_default().join(p) };
+        let canon = std::fs::canonicalize(&p).unwrap_or(p.clone());
+        if let Some(i) = self.docs.iter().position(|d| d.path.as_ref().map(|q| std::fs::canonicalize(q).unwrap_or(q.clone())) == Some(canon.clone())) {
+            self.act = i;
+            return;
+        }
+        if p.is_dir() {
+            self.msg = format!("{} adalah folder", p.display());
+            return;
+        }
+        match Doc::open(&p, self.tabw) {
+            Ok(d) => {
+                self.msg = if d.lossy {
+                    "Peringatan: berkas bukan UTF-8 valid; byte rusak diganti \u{FFFD} saat disimpan".into()
+                } else if !p.exists() {
+                    "Berkas baru".into()
+                } else {
+                    String::new()
+                };
+                let cur = &self.docs[self.act];
+                if cur.path.is_none() && !cur.modified() && cur.buf.len() == 0 {
+                    self.docs[self.act] = d;
+                } else {
+                    self.docs.push(d);
+                    self.act = self.docs.len() - 1;
+                }
+            }
+            Err(e) => self.msg = format!("Gagal membuka {}: {e}", p.display()),
+        }
+    }
+    fn save(&mut self, close_after: bool) -> bool {
+        if self.doc().path.is_none() {
+            self.ask(PK::SaveAs { close: close_after }, self.cwd_str(), true);
+            return false;
+        }
+        match self.doc().save() {
+            Ok(()) => {
+                self.msg = format!("Tersimpan: {}", self.doc().path.as_ref().unwrap().display());
+                if close_after {
+                    self.close_tab(self.act, true);
+                }
+                true
+            }
+            Err(e) => {
+                self.msg = format!("Gagal menyimpan: {e}");
+                false
+            }
+        }
+    }
+    fn cwd_str(&self) -> String {
+        let d = self.docs[self.act].path.as_ref().and_then(|p| p.parent().map(Path::to_path_buf)).or_else(|| std::env::current_dir().ok()).unwrap_or_else(|| "/".into());
+        let mut s = d.to_string_lossy().into_owned();
+        if !s.ends_with('/') {
+            s.push('/');
+        }
+        s
+    }
+    fn close_tab(&mut self, i: usize, force: bool) {
+        if !force && self.docs[i].modified() {
+            self.act = i;
+            self.ask(PK::AskClose(i), String::new(), false);
+            return;
+        }
+        self.docs.remove(i);
+        if self.docs.is_empty() {
+            self.docs.push(Doc::new(self.tabw));
+        }
+        if self.act >= self.docs.len() || self.act > i {
+            self.act = self.act.saturating_sub(1).min(self.docs.len() - 1);
+        }
+    }
+    fn try_quit(&mut self) {
+        let n = self.docs.iter().filter(|d| d.modified()).count();
+        if n == 0 {
+            self.quit = true;
+        } else {
+            self.ask(PK::AskQuit, String::new(), false);
+        }
+    }
+    fn ask(&mut self, kind: PK, text: String, fresh: bool) {
+        let origin = self.docs[self.act].cur;
+        self.prompt = Some(Prompt { kind, text, fresh, origin });
+    }
+    fn copy(&mut self, cut: bool) {
+        let d = &mut self.docs[self.act];
+        let t = match d.sel_text() {
+            Some(t) => t,
+            None => {
+                // Tanpa seleksi: salin/potong baris utuh (seperti SciTE/Mousepad).
+                let l = d.buf.line_of(d.cur);
+                let (a, b) = (d.buf.line_start(l), (d.buf.line_end(l) + 1).min(d.buf.len()));
+                d.anchor = Some(a);
+                d.cur = b;
+                d.buf.slice(a, b)
+            }
+        };
+        if cut {
+            d.insert_text(b"", Kind::Other);
+        }
+        self.msg = format!("{} byte {}", t.len(), if cut { "dipotong" } else { "disalin" });
+        self.clip = Some(t);
+        self.reqs.push(Req::OwnClipboard);
+    }
+    fn paste_bytes(&mut self, mut t: Vec<u8>) {
+        if let Some(p) = &mut self.prompt {
+            let s = String::from_utf8_lossy(&t);
+            p.text.push_str(s.lines().next().unwrap_or(""));
+            p.fresh = false;
+            return;
+        }
+        if t.contains(&b'\r') {
+            t = String::from_utf8_lossy(&t).replace("\r\n", "\n").replace('\r', "\n").into_bytes();
+        }
+        if std::str::from_utf8(&t).is_err() {
+            t = String::from_utf8_lossy(&t).into_owned().into_bytes();
+        }
+        self.doc().insert_text(&t, Kind::Other);
+    }
+    fn find_next(&mut self, back: bool) {
+        if self.last_find.is_empty() {
+            self.ask(PK::Find, String::new(), false);
+            return;
+        }
+        let q = self.last_find.clone().into_bytes();
+        let d = &mut self.docs[self.act];
+        let from = match (d.sel(), back) {
+            (Some((a, _)), true) => a,
+            (Some((a, _)), false) => a + 1,
+            (None, _) => d.cur,
+        };
+        match d.find(&q, from, back) {
+            Some(i) => {
+                d.anchor = Some(i);
+                d.cur = i + q.len();
+                self.msg.clear();
+            }
+            None => self.msg = format!("Tidak ditemukan: {}", self.last_find),
+        }
+    }
+    fn select_found(&mut self, q: &str, from: usize) -> bool {
+        let d = &mut self.docs[self.act];
+        match d.find(q.as_bytes(), from, false) {
+            Some(i) => {
+                d.anchor = Some(i);
+                d.cur = i + q.len();
+                true
+            }
+            None => false,
+        }
+    }
+    fn complete_path(&mut self) {
+        let Some(p) = &mut self.prompt else { return };
+        let (dir, pre) = match p.text.rfind('/') {
+            Some(i) => (p.text[..=i].to_string(), p.text[i + 1..].to_string()),
+            None => ("./".to_string(), p.text.clone()),
+        };
+        let Ok(rd) = std::fs::read_dir(if dir.is_empty() { "/" } else { &dir }) else { return };
+        let mut names: Vec<(String, bool)> = rd
+            .filter_map(|e| e.ok())
+            .map(|e| (e.file_name().to_string_lossy().into_owned(), e.path().is_dir()))
+            .filter(|(n, _)| n.starts_with(&pre) && (pre.starts_with('.') || !n.starts_with('.')))
+            .collect();
+        names.sort();
+        if names.is_empty() {
+            return;
+        }
+        let mut common = names[0].0.clone();
+        for (n, _) in &names[1..] {
+            while !n.starts_with(&common) {
+                common.pop();
+            }
+        }
+        let base = if p.text.contains('/') { dir } else { String::new() };
+        p.text = base + &common;
+        if names.len() == 1 && names[0].1 {
+            p.text.push('/');
+        }
+        p.fresh = false;
+        if names.len() > 1 {
+            let list: Vec<&str> = names.iter().take(8).map(|(n, _)| n.as_str()).collect();
+            self.msg = format!("{}{}", list.join("  "), if names.len() > 8 { "  …" } else { "" });
+        }
+    }
+
+    fn prompt_key(&mut self, ks: u32, ch: Option<char>, ctrl: bool) {
+        let Some(p) = self.prompt.as_mut() else { return };
+        let kind = p.kind;
+        // Pertanyaan y/n
+        match kind {
+            PK::AskClose(i) => {
+                match ch.map(|c| c.to_ascii_lowercase()) {
+                    Some('y') | Some('s') => {
+                        self.prompt = None;
+                        self.act = i;
+                        self.save(true);
+                    }
+                    Some('n') | Some('t') => {
+                        self.prompt = None;
+                        self.close_tab(i, true);
+                    }
+                    _ if ks == 0xff1b => self.prompt = None,
+                    _ => {}
+                }
+                return;
+            }
+            PK::AskQuit => {
+                match ch.map(|c| c.to_ascii_lowercase()) {
+                    Some('y') | Some('s') => {
+                        self.prompt = None;
+                        for i in 0..self.docs.len() {
+                            if self.docs[i].modified() {
+                                self.act = i;
+                                if !self.save(false) {
+                                    return;
+                                }
+                            }
+                        }
+                        self.quit = true;
+                    }
+                    Some('n') | Some('t') => self.quit = true,
+                    _ if ks == 0xff1b => self.prompt = None,
+                    _ => {}
+                }
+                return;
+            }
+            PK::ReplAsk => {
+                let (q, r) = (self.last_find.clone(), self.last_repl.clone());
+                match (ks, ch.map(|c| c.to_ascii_lowercase())) {
+                    (0xff0d, _) | (_, Some('y')) => {
+                        let d = &mut self.docs[self.act];
+                        if let Some((a, b)) = d.sel() {
+                            d.replace(a, b, r.as_bytes(), Kind::Other);
+                        }
+                        let c = d.cur;
+                        if !self.select_found(&q, c) {
+                            self.prompt = None;
+                            self.msg = "Tidak ada lagi".into();
+                        }
+                    }
+                    (_, Some('n')) => {
+                        let c = self.docs[self.act].cur;
+                        if !self.select_found(&q, c) {
+                            self.prompt = None;
+                        }
+                    }
+                    (_, Some('a')) => {
+                        self.prompt = None;
+                        let n = self.doc().replace_all(q.as_bytes(), r.as_bytes());
+                        self.msg = format!("{n} penggantian");
+                    }
+                    (0xff1b, _) => self.prompt = None,
+                    _ => {}
+                }
+                return;
+            }
+            _ => {}
+        }
+        let mut changed = false;
+        match ks {
+            0xff1b => {
+                if kind == PK::Find {
+                    let o = p.origin;
+                    self.prompt = None;
+                    self.doc().goto(o, false);
+                } else {
+                    self.prompt = None;
+                }
+                return;
+            }
+            0xff0d | 0xff8d => {
+                let text = std::mem::take(&mut p.text);
+                self.prompt = None;
+                self.prompt_done(kind, text);
+                return;
+            }
+            0xff08 => {
+                if p.fresh {
+                    p.text.clear();
+                } else if ctrl {
+                    let t = p.text.trim_end_matches(|c: char| c.is_alphanumeric()).len();
+                    p.text.truncate(t.min(p.text.len().saturating_sub(1)));
+                } else {
+                    p.text.pop();
+                }
+                changed = true;
+            }
+            0xff09 if matches!(kind, PK::Open | PK::SaveAs { .. }) => {
+                self.complete_path();
+                return;
+            }
+            0xff52 if kind == PK::Find || kind == PK::Repl1 => {
+                p.text = self.last_find.clone();
+                changed = true;
+            }
+            _ if ctrl && ch == Some('u') => {
+                p.text.clear();
+                changed = true;
+            }
+            _ if ctrl && ch == Some('v') => {
+                self.reqs.push(Req::Paste(0));
+                return;
+            }
+            _ => {
+                if let (Some(c), false) = (ch, ctrl) {
+                    if p.fresh {
+                        p.text.clear();
+                    }
+                    p.text.push(c);
+                    changed = true;
+                }
+            }
+        }
+        let p = self.prompt.as_mut().unwrap();
+        p.fresh = false;
+        if changed && kind == PK::Find {
+            // Pencarian bertahap.
+            let (q, o) = (p.text.clone(), p.origin);
+            if q.is_empty() || !self.select_found(&q, o) {
+                self.doc().goto(o, false);
+                if !q.is_empty() {
+                    self.msg = "Tidak ditemukan".into();
+                }
+            } else {
+                self.msg.clear();
+            }
+        }
+    }
+    fn prompt_done(&mut self, kind: PK, text: String) {
+        match kind {
+            PK::Open => {
+                if !text.is_empty() {
+                    self.open_path(Path::new(&text));
+                }
+            }
+            PK::SaveAs { close } => {
+                if text.is_empty() || text.ends_with('/') {
+                    self.msg = "Nama berkas kosong".into();
+                    return;
+                }
+                let p = PathBuf::from(&text);
+                let p = if p.is_absolute() { p } else { std::env::current_dir().unwrap_or_default().join(p) };
+                self.doc().set_path(p);
+                self.save(close);
+            }
+            PK::Find => {
+                if !text.is_empty() {
+                    self.last_find = text;
+                }
+            }
+            PK::Repl1 => {
+                if text.is_empty() {
+                    return;
+                }
+                self.last_find = text;
+                let r = self.last_repl.clone();
+                self.ask(PK::Repl2, r, true);
+            }
+            PK::Repl2 => {
+                self.last_repl = text;
+                let q = self.last_find.clone();
+                let c = self.docs[self.act].sel().map(|s| s.0).unwrap_or(self.docs[self.act].cur);
+                if self.select_found(&q, c) {
+                    self.ask(PK::ReplAsk, String::new(), false);
+                } else {
+                    self.msg = format!("Tidak ditemukan: {q}");
+                }
+            }
+            PK::Goto => {
+                if let Ok(n) = text.trim().parse::<usize>() {
+                    let d = self.doc();
+                    let l = n.max(1).min(d.buf.line_count()) - 1;
+                    let p = d.buf.line_start(l);
+                    d.goto(p, false);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Mengembalikan true bila tampilan berubah.
+    fn key(&mut self, ks: u32, ch: Option<char>, shift: bool, ctrl: bool, alt: bool, font: &mut Font, rows: usize) {
+        if self.prompt.is_some() {
+            self.prompt_key(ks, ch, ctrl);
+            return;
+        }
+        if !matches!(ks, 0xffe1..=0xffee) {
+            self.msg.clear();
+        }
+        let lower = ch.map(|c| c.to_ascii_lowercase());
+        let page = rows.saturating_sub(1).max(1) as isize;
+        let ks = match ks {
+            0xff95 => 0xff50,
+            0xff96 => 0xff51,
+            0xff97 => 0xff52,
+            0xff98 => 0xff53,
+            0xff99 => 0xff54,
+            0xff9a => 0xff55,
+            0xff9b => 0xff56,
+            0xff9c => 0xff57,
+            0xff9f => 0xffff,
+            0xff9e => 0xff63,
+            0xff8d => 0xff0d,
+            k => k,
+        };
+        if ctrl {
+            match (lower, ks) {
+                (Some('n'), _) => {
+                    self.docs.push(Doc::new(self.tabw));
+                    self.act = self.docs.len() - 1;
+                }
+                (Some('o'), _) => self.ask(PK::Open, self.cwd_str(), false),
+                (Some('s'), _) if shift => {
+                    let t = self.docs[self.act].path.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|| self.cwd_str());
+                    self.ask(PK::SaveAs { close: false }, t, false);
+                }
+                (Some('s'), _) => {
+                    self.save(false);
+                }
+                (Some('w'), _) => self.close_tab(self.act, false),
+                (Some('q'), _) => self.try_quit(),
+                (Some('z'), _) if shift => {
+                    self.doc().redo();
+                }
+                (Some('z'), _) => {
+                    if !self.doc().undo() {
+                        self.msg = "Tidak ada yang bisa dibatalkan".into();
+                    }
+                }
+                (Some('y'), _) => {
+                    self.doc().redo();
+                }
+                (Some('x'), _) => self.copy(true),
+                (Some('c'), _) => self.copy(false),
+                (_, 0xff63) => self.copy(false),
+                (Some('v'), _) => self.reqs.push(Req::Paste(0)),
+                (Some('a'), _) => {
+                    let d = self.doc();
+                    d.anchor = Some(0);
+                    d.cur = d.buf.len();
+                    self.reqs.push(Req::OwnPrimary);
+                }
+                (Some('f'), _) => {
+                    let pre = self.docs[self.act].sel_text().filter(|t| t.len() < 200 && !t.contains(&b'\n')).map(|t| String::from_utf8_lossy(&t).into_owned());
+                    let t = pre.unwrap_or_else(|| self.last_find.clone());
+                    self.ask(PK::Find, t, true);
+                    if let Some((a, _)) = self.docs[self.act].sel() {
+                        self.prompt.as_mut().unwrap().origin = a;
+                    }
+                }
+                (Some('h'), _) | (Some('r'), _) => {
+                    let pre = self.docs[self.act].sel_text().filter(|t| t.len() < 200 && !t.contains(&b'\n')).map(|t| String::from_utf8_lossy(&t).into_owned());
+                    let t = pre.unwrap_or_else(|| self.last_find.clone());
+                    self.ask(PK::Repl1, t, true);
+                }
+                (Some('g'), _) => self.find_next(shift),
+                (Some('l'), _) => self.ask(PK::Goto, String::new(), false),
+                (Some('d'), _) => {
+                    let d = self.doc();
+                    let l = d.buf.line_of(d.cur);
+                    let (a, b) = (d.buf.line_start(l), d.buf.line_end(l));
+                    let mut t = d.buf.slice(a, b);
+                    t.insert(0, b'\n');
+                    let keep = d.cur;
+                    d.replace(b, b, &t, Kind::Other);
+                    d.cur = keep + t.len();
+                }
+                (Some('k'), _) => {
+                    let d = self.doc();
+                    let l = d.buf.line_of(d.cur);
+                    let (a, b) = (d.buf.line_start(l), (d.buf.line_end(l) + 1).min(d.buf.len()));
+                    d.replace(a, b, b"", Kind::Other);
+                }
+                (Some('=') | Some('+'), _) | (_, 0xffab) => font.resize(font.size + 1.0),
+                (Some('-'), _) | (_, 0xffad) => font.resize(font.size - 1.0),
+                (Some('0'), _) => font.resize(default_font_size()),
+                (_, 0xff09) | (_, 0xff56) => self.act = (self.act + 1) % self.docs.len(),
+                (_, 0xfe20) | (_, 0xff55) => self.act = (self.act + self.docs.len() - 1) % self.docs.len(),
+                (_, 0xff51) => self.doc().left(shift, true),
+                (_, 0xff53) => self.doc().right(shift, true),
+                (_, 0xff52) => {
+                    let d = self.doc();
+                    d.top = d.top.saturating_sub(1);
+                    return;
+                }
+                (_, 0xff54) => {
+                    let d = self.doc();
+                    d.top += 1;
+                    d.clamp_top(rows);
+                    return;
+                }
+                (_, 0xff50) => self.doc().goto(0, shift),
+                (_, 0xff57) => {
+                    let n = self.docs[self.act].buf.len();
+                    self.doc().goto(n, shift);
+                }
+                (_, 0xff08) => self.doc().backspace(true),
+                (_, 0xffff) => self.doc().delete(true),
+                _ => return,
+            }
+            if shift {
+                self.reqs.push(Req::OwnPrimary);
+            }
+            return;
+        }
+        if alt {
+            if let Some(c @ '1'..='9') = ch {
+                let i = c as usize - '1' as usize;
+                if i < self.docs.len() {
+                    self.act = i;
+                }
+            }
+            return;
+        }
+        let unit = self.indent_unit();
+        let d = &mut self.docs[self.act];
+        match ks {
+            0xff51 => d.left(shift, false),
+            0xff53 => d.right(shift, false),
+            0xff52 => d.vert(-1, shift),
+            0xff54 => d.vert(1, shift),
+            0xff55 => {
+                d.vert(-page, shift);
+                d.top = d.top.saturating_sub(page as usize);
+            }
+            0xff56 => {
+                d.vert(page, shift);
+                d.top += page as usize;
+                d.clamp_top(rows);
+            }
+            0xff50 => d.home(shift),
+            0xff57 => d.end(shift),
+            0xff08 => d.backspace(false),
+            0xffff if shift => return self.copy(true),
+            0xffff => d.delete(false),
+            0xff63 if shift => return self.reqs.push(Req::Paste(0)),
+            0xff0d => d.newline(),
+            0xff09 | 0xfe20 => {
+                let multi = d.sel().map(|(a, b)| d.buf.line_of(a) != d.buf.line_of(b)).unwrap_or(false);
+                if shift || ks == 0xfe20 {
+                    d.indent(true, &unit);
+                } else if multi {
+                    d.indent(false, &unit);
+                } else if self.spaces {
+                    let n = self.tabw - d.col_of(d.cur) % self.tabw;
+                    d.insert_text(&vec![b' '; n], Kind::Type);
+                } else {
+                    d.insert_text(b"\t", Kind::Type);
+                }
+            }
+            0xff1b => d.anchor = None,
+            _ => {
+                if let Some(c) = ch {
+                    let mut b = [0u8; 4];
+                    d.insert_text(c.encode_utf8(&mut b).as_bytes(), Kind::Type);
+                }
+                return;
+            }
+        }
+        if shift && matches!(ks, 0xff50..=0xff57) {
+            self.reqs.push(Req::OwnPrimary);
+        }
+    }
+
+    fn draw(&mut self, f: &mut Font, fb: &mut Fb, focused: bool) {
+        let lay = self.layout(f, fb);
+        let (w, h) = (fb.w, fb.h);
+        fb.px.fill(BG);
+        // Bilah tab
+        fb.rect(0, 0, w, lay.tabh, BAR);
+        fb.rect(0, lay.tabh - 1, w, 1, BORDER);
+        self.tab_rects.clear();
+        let mut x = 0;
+        for (i, d) in self.docs.iter().enumerate() {
+            let name = format!("{}{}", if d.modified() { "*" } else { "" }, d.name());
+            let tw = (name.chars().count() as i32 * f.cw + 20).min(28 * f.cw);
+            if i == self.act {
+                fb.rect(x, 2, tw, lay.tabh - 2, TABACT);
+                fb.rect(x, 2, tw, 2, ACCENT);
+            }
+            fb.rect(x + tw, 5, 1, lay.tabh - 10, BORDER);
+            f.text(fb, x + 10, 4 + (lay.tabh - 4 - f.lh) / 2, &name, if i == self.act { FG } else { 0x505050 }, tw - 14);
+            self.tab_rects.push((x, x + tw));
+            x += tw + 1;
+        }
+        // Area teks
+        let d = &mut self.docs[self.act];
+        d.clamp_top(lay.rows);
+        let top = d.top;
+        let sel = d.sel();
+        let cur_line = d.buf.line_of(d.cur);
+        let lines = d.buf.line_count();
+        let tx = lay.gutter + PAD;
+        fb.rect(0, lay.tabh, lay.gutter, h - lay.tabh - lay.stath, GUT);
+        let mut st = d.hl_state(top);
+        for r in 0..lay.rows {
+            let l = top + r;
+            if l >= lines {
+                break;
+            }
+            let y = lay.tabh + r as i32 * f.lh;
+            let (ls, le) = (d.buf.line_start(l), d.buf.line_end(l));
+            d.buf.slice_into(ls, le, &mut self.line);
+            st = d.lang.line(&self.line, st, &mut self.toks);
+            if l == cur_line && sel.is_none() {
+                fb.rect(tx - PAD, y, w - tx + PAD - SB, f.lh, CURLINE);
+            }
+            let num = (l + 1).to_string();
+            let nx = lay.gutter - 6 - num.len() as i32 * f.cw;
+            f.text(fb, nx, y, &num, if l == cur_line { FG } else { DIM }, w);
+            // Seleksi sampai akhir baris
+            if let Some((a, b)) = sel {
+                if a <= le && b > le && le >= ls {
+                    let c = d.col_of(le) as i32 - d.left as i32;
+                    let sx = tx + c.max(0) * f.cw;
+                    fb.rect(sx, y, f.cw / 2, f.lh, SELBG);
+                }
+            }
+            let mut col = 0usize;
+            let mut i = 0;
+            let s = &self.line;
+            let maxcol = d.left + lay.cols + 1;
+            while i < s.len() && col < maxcol {
+                let b = s[i];
+                let n = syntax::utf8_len(b).min(s.len() - i);
+                let (ch, wcol) = if b == b'\t' {
+                    (' ', d.tabw - col % d.tabw)
+                } else {
+                    let c = std::str::from_utf8(&s[i..i + n]).ok().and_then(|t| t.chars().next()).unwrap_or('\u{FFFD}');
+                    (if (c as u32) < 0x20 || c == '\u{7f}' { '¿' } else { c }, 1)
+                };
+                if col + wcol > d.left {
+                    let vx = tx + (col as i32 - d.left as i32) * f.cw;
+                    let p = ls + i;
+                    if let Some((a, bb)) = sel {
+                        if p >= a && p < bb {
+                            let x0 = vx.max(tx);
+                            fb.rect(x0, y, vx + wcol as i32 * f.cw - x0, f.lh, SELBG);
+                        }
+                    }
+                    if ch != ' ' && col >= d.left {
+                        f.draw(fb, vx, y, ch, tok_color(self.toks[i]));
+                    }
+                }
+                col += wcol;
+                i += n;
+            }
+        }
+        // Kursor
+        let cl = d.buf.line_of(d.cur);
+        if cl >= top && cl < top + lay.rows {
+            let c = d.col_of(d.cur) as i32 - d.left as i32;
+            if c >= 0 {
+                let y = lay.tabh + (cl - top) as i32 * f.lh;
+                let cx = tx + c * f.cw;
+                if focused {
+                    fb.rect(cx, y, 2, f.lh, 0x000000);
+                } else {
+                    fb.rect(cx, y, 1, f.lh, DIM);
+                }
+            }
+        }
+        // Bilah gulir
+        let ah = h - lay.tabh - lay.stath;
+        fb.rect(w - SB, lay.tabh, SB, ah, 0xeeeeee);
+        if lines > lay.rows {
+            let th = (ah as usize * lay.rows / lines).max(16) as i32;
+            let ty = lay.tabh + ((ah - th) as usize * top / (lines - lay.rows).max(1)) as i32;
+            fb.rect(w - SB + 1, ty, SB - 2, th, 0xb0b0b0);
+        }
+        // Bilah status
+        let by = h - lay.stath;
+        fb.rect(0, by, w, lay.stath, BAR);
+        fb.rect(0, by, w, 1, BORDER);
+        let ty = by + 3;
+        let right = format!(
+            "Br {}, Kl {}  {}  {}  UTF-8",
+            cl + 1,
+            d.col_of(d.cur) + 1,
+            d.lang.name,
+            if d.crlf { "CRLF" } else { "LF" }
+        );
+        let rw = right.chars().count() as i32 * f.cw;
+        f.text(fb, w - rw - 8, ty, &right, 0x404040, rw + 2);
+        if let Some(p) = &self.prompt {
+            let label = match p.kind {
+                PK::Open => "Buka: ",
+                PK::SaveAs { .. } => "Simpan sebagai: ",
+                PK::Find => "Cari: ",
+                PK::Repl1 => "Ganti, cari: ",
+                PK::Repl2 => "Ganti dengan: ",
+                PK::ReplAsk => "Ganti ini? Enter/y=ya  n=lewati  a=semua  Esc=selesai",
+                PK::Goto => "Ke baris: ",
+                PK::AskClose(_) => "Simpan perubahan? y=simpan  n=buang  Esc=batal",
+                PK::AskQuit => "Ada berkas belum disimpan. y=simpan semua  n=keluar tanpa simpan  Esc=batal",
+            };
+            let lw = f.text(fb, 8, ty, label, ACCENT, w - rw - 24);
+            let maxw = w - rw - 24 - lw;
+            // Tampilkan ujung kanan teks bila terlalu panjang.
+            let n = p.text.chars().count();
+            let fit = (maxw / f.cw).max(2) as usize - 1;
+            let shown: String = p.text.chars().skip(n.saturating_sub(fit)).collect();
+            let sx = 8 + lw;
+            if p.fresh && !shown.is_empty() {
+                fb.rect(sx, ty, shown.chars().count() as i32 * f.cw, f.lh, SELBG);
+            }
+            let used = f.text(fb, sx, ty, &shown, FG, maxw);
+            if !matches!(p.kind, PK::ReplAsk | PK::AskClose(_) | PK::AskQuit) {
+                fb.rect(sx + used, ty, 2, f.lh, 0x000000);
+            }
+        } else {
+            f.text(fb, 8, ty, &self.msg, FG, w - rw - 24);
+        }
+    }
+}
+
+fn default_font_size() -> f32 {
+    std::env::var("RPAD_FONT_SIZE").ok().and_then(|s| s.parse().ok()).unwrap_or(13.0)
+}
+
+struct Keys {
+    min: u8,
+    per: usize,
+    syms: Vec<u32>,
+}
+impl Keys {
+    fn load(conn: &impl Connection) -> Result<Keys, Box<dyn std::error::Error>> {
+        let (kmin, kmax) = (conn.setup().min_keycode, conn.setup().max_keycode);
+        let km = conn.get_keyboard_mapping(kmin, kmax - kmin + 1)?.reply()?;
+        Ok(Keys { min: kmin, per: km.keysyms_per_keycode as usize, syms: km.keysyms })
+    }
+    fn get(&self, code: u8, col: usize) -> u32 {
+        if col >= self.per {
+            return 0;
+        }
+        self.syms.get((code - self.min) as usize * self.per + col).copied().unwrap_or(0)
+    }
+    fn keysym(&self, code: u8, st: u16) -> u32 {
+        let shift = st & 1 != 0;
+        let lock = st & 2 != 0;
+        let num = st & 0x10 != 0;
+        let l3 = st & 0x80 != 0;
+        let k1 = self.get(code, 1);
+        if num && (0xff80..=0xffbd).contains(&k1) {
+            return if shift { self.get(code, 0) } else { k1 };
+        }
+        let base = if l3 && self.get(code, 4) != 0 { 4 } else { 0 };
+        let lo = self.get(code, base);
+        let hi = self.get(code, base + 1);
+        let mut ks = if shift && hi != 0 { hi } else { lo };
+        if (shift && hi == 0) || (lock && !shift) {
+            ks = upper(ks);
+        }
+        ks
+    }
+}
+fn upper(ks: u32) -> u32 {
+    match ks {
+        0x61..=0x7a => ks - 32,
+        0xe0..=0xfe if ks != 0xf7 => ks - 32,
+        _ => ks,
+    }
+}
+fn ks_char(ks: u32) -> Option<char> {
+    match ks {
+        0x20..=0x7e | 0xa0..=0xff => char::from_u32(ks),
+        0x0100_0000..=0x0110_ffff => char::from_u32(ks - 0x0100_0000),
+        0xffb0..=0xffb9 => char::from_u32(ks - 0xffb0 + 0x30),
+        0xffaa => Some('*'),
+        0xffab => Some('+'),
+        0xffad => Some('-'),
+        0xffae => Some('.'),
+        0xffaf => Some('/'),
+        0xffbd => Some('='),
+        0xff80 => Some(' '),
+        0x20ac => Some('€'),
+        _ => None,
+    }
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|a| a == "-h" || a == "--help") {
+        println!("rpad {} — editor teks ringan\nPakai: rpad [BERKAS...]\nVariabel: RPAD_FONT, RPAD_FONT_SIZE (13), RPAD_TAB (4), RPAD_SPACES=1", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
+    if args.iter().any(|a| a == "-V" || a == "--version") {
+        println!("rpad {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
+    let tabw = std::env::var("RPAD_TAB").ok().and_then(|s| s.parse().ok()).filter(|&n| (1..=16).contains(&n)).unwrap_or(4);
+    let spaces = std::env::var("RPAD_SPACES").map(|v| v == "1").unwrap_or(false);
+
+    let (conn, sn) = x11rb::connect(None)?;
+    let screen = conn.setup().roots[sn].clone();
+    let atoms = Atoms::new(&conn)?.reply()?;
+    let depth = screen.root_depth;
+    let mut out = Out::new(&conn, depth);
+    let (win, gc) = (conn.generate_id()?, conn.generate_id()?);
+    let (w0, h0) = (720u16, 480u16);
+    conn.create_window(
+        depth, win, screen.root, 0, 0, w0, h0, 0, WindowClass::INPUT_OUTPUT, 0,
+        &CreateWindowAux::new().background_pixel(screen.white_pixel).bit_gravity(Gravity::NORTH_WEST).event_mask(
+            EventMask::EXPOSURE | EventMask::KEY_PRESS | EventMask::BUTTON_PRESS | EventMask::BUTTON_RELEASE
+                | EventMask::BUTTON1_MOTION | EventMask::STRUCTURE_NOTIFY | EventMask::PROPERTY_CHANGE | EventMask::FOCUS_CHANGE,
+        ),
+    )?;
+    conn.create_gc(gc, win, &CreateGCAux::new())?;
+    conn.change_property8(PropMode::REPLACE, win, AtomEnum::WM_CLASS, AtomEnum::STRING, b"rpad\0Rpad\0")?;
+    conn.change_property32(PropMode::REPLACE, win, atoms.WM_PROTOCOLS, AtomEnum::ATOM, &[atoms.WM_DELETE_WINDOW])?;
+    conn.map_window(win)?;
+    conn.flush()?;
+
+    let mut keys = Keys::load(&conn)?;
+    let mut font = Font::load(default_font_size());
+    let mut fb = Fb::new(w0 as i32, h0 as i32);
+    let mut app = App {
+        docs: vec![Doc::new(tabw)], act: 0, prompt: None, msg: String::new(), clip: None, own_primary: false,
+        last_find: String::new(), last_repl: String::new(), reqs: vec![], tabw, spaces, quit: false,
+        tab_rects: vec![], line: vec![], toks: vec![],
+    };
+    for a in &args {
+        app.open_path(Path::new(a));
+    }
+    if !args.is_empty() {
+        app.act = 0;
+    }
+
+    let mut last_time = 0u32;
+    let mut clicks: (u32, i32, i32, u8) = (0, 0, 0, 0);
+    let mut drag_sb = false;
+    let mut focused = true;
+    let mut pending: Option<(Atom, Atom)> = None; // (seleksi, target)
+    let mut incr_in: Option<Vec<u8>> = None;
+    let mut incr_out: Vec<IncrOut> = vec![];
+    let mut title = String::new();
+    let timing = std::env::var_os("RPAD_TIMING").is_some();
+
+    loop {
+        let mut redraw = false;
+        let mut ev = Some(conn.wait_for_event()?);
+        while let Some(e) = ev.take() {
+            let lay = app.layout(&font, &fb);
+            match e {
+                Event::Expose(x) => {
+                    if x.count == 0 {
+                        fb.invalidate();
+                        redraw = true;
+                    }
+                }
+                Event::ConfigureNotify(c) => {
+                    if (c.width as i32, c.height as i32) != (fb.w, fb.h) {
+                        fb = Fb::new(c.width as i32, c.height as i32);
+                        redraw = true;
+                    }
+                }
+                Event::FocusIn(_) | Event::FocusOut(_) => {
+                    focused = matches!(e, Event::FocusIn(_));
+                    redraw = true;
+                }
+                Event::MappingNotify(_) => keys = Keys::load(&conn)?,
+                Event::ClientMessage(m) if m.type_ == atoms.WM_PROTOCOLS && m.data.as_data32()[0] == atoms.WM_DELETE_WINDOW => {
+                    app.try_quit();
+                    redraw = true;
+                }
+                Event::KeyPress(k) => {
+                    last_time = k.time;
+                    let st = u16::from(k.state);
+                    let ks = keys.keysym(k.detail, st);
+                    let (shift, ctrl, alt) = (st & 1 != 0, st & 4 != 0, st & 8 != 0);
+                    let ch = ks_char(ks);
+                    app.key(ks, ch, shift, ctrl, alt, &mut font, lay.rows);
+                    if app.prompt.is_none() {
+                        let lay = app.layout(&font, &fb);
+                        let d = app.doc();
+                        if !(ctrl && matches!(ks, 0xff52 | 0xff54)) {
+                            d.ensure_visible(lay.rows, lay.cols);
+                        }
+                    } else {
+                        let lay = app.layout(&font, &fb);
+                        app.doc().ensure_visible(lay.rows, lay.cols);
+                    }
+                    redraw = true;
+                }
+                Event::ButtonPress(b) => {
+                    last_time = b.time;
+                    let (x, y) = (b.event_x as i32, b.event_y as i32);
+                    let shift = u16::from(b.state) & 1 != 0;
+                    redraw = true;
+                    if y < lay.tabh {
+                        if let Some(i) = app.tab_rects.iter().position(|&(a, z)| x >= a && x < z) {
+                            match b.detail {
+                                1 => app.act = i,
+                                2 => app.close_tab(i, false),
+                                _ => {}
+                            }
+                        }
+                        match b.detail {
+                            4 => app.act = (app.act + app.docs.len() - 1) % app.docs.len(),
+                            5 => app.act = (app.act + 1) % app.docs.len(),
+                            _ => {}
+                        }
+                        continue;
+                    }
+                    if y >= fb.h - lay.stath {
+                        continue;
+                    }
+                    let d = &mut app.docs[app.act];
+                    let hscroll = shift || matches!(b.detail, 6 | 7);
+                    match b.detail {
+                        4 | 6 if hscroll => d.left = d.left.saturating_sub(6),
+                        5 | 7 if hscroll => d.left += 6,
+                        4 => d.top = d.top.saturating_sub(3),
+                        5 => {
+                            d.top += 3;
+                            d.clamp_top(lay.rows);
+                        }
+                        1 | 2 | 3 => {
+                            if b.detail == 1 && x >= fb.w - SB {
+                                drag_sb = true;
+                                let ah = fb.h - lay.tabh - lay.stath;
+                                d.top = ((y - lay.tabh).max(0) as usize * d.buf.line_count()) / ah.max(1) as usize;
+                                d.top = d.top.saturating_sub(lay.rows / 2);
+                                d.clamp_top(lay.rows);
+                                continue;
+                            }
+                            let l = d.top + ((y - lay.tabh).max(0) / font.lh) as usize;
+                            let col = d.left as i32 + (x - lay.gutter - PAD + font.cw / 2).max(0) / font.cw;
+                            let p = if l >= d.buf.line_count() { d.buf.len() } else { d.pos_at(l, col as usize) };
+                            match b.detail {
+                                1 => {
+                                    let n = if b.time.wrapping_sub(clicks.0) < 400 && (x - clicks.1).abs() < 4 && (y - clicks.2).abs() < 4 { clicks.3 % 3 + 1 } else { 1 };
+                                    clicks = (b.time, x, y, n);
+                                    match n {
+                                        2 => {
+                                            let (a, z) = d.word_at(p);
+                                            d.anchor = Some(a);
+                                            d.cur = z;
+                                        }
+                                        3 => {
+                                            let l = d.buf.line_of(p);
+                                            d.anchor = Some(d.buf.line_start(l));
+                                            d.cur = (d.buf.line_end(l) + 1).min(d.buf.len());
+                                        }
+                                        _ => d.goto(p, shift),
+                                    }
+                                    d.want_col = None;
+                                }
+                                2 => {
+                                    app.prompt = None;
+                                    let own = if app.own_primary { d.sel_text() } else { None };
+                                    d.goto(p, false);
+                                    match own {
+                                        Some(t) => app.paste_bytes(t),
+                                        None => app.reqs.push(Req::Paste(AtomEnum::PRIMARY.into())),
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                Event::MotionNotify(m) => {
+                    // Ambil hanya gerakan terakhir.
+                    let mut m = m;
+                    while let Some(Event::MotionNotify(n)) = conn.poll_for_event()? {
+                        m = n;
+                    }
+                    let (x, y) = (m.event_x as i32, m.event_y as i32);
+                    let d = &mut app.docs[app.act];
+                    if drag_sb {
+                        let ah = fb.h - lay.tabh - lay.stath;
+                        d.top = ((y - lay.tabh).max(0) as usize * d.buf.line_count()) / ah.max(1) as usize;
+                        d.top = d.top.saturating_sub(lay.rows / 2);
+                        d.clamp_top(lay.rows);
+                        redraw = true;
+                        continue;
+                    }
+                    if y < lay.tabh {
+                        d.top = d.top.saturating_sub(1);
+                    } else if y >= fb.h - lay.stath {
+                        d.top += 1;
+                        d.clamp_top(lay.rows);
+                    }
+                    let row = ((y - lay.tabh).max(0) / font.lh).min(lay.rows as i32 - 1);
+                    let l = d.top + row as usize;
+                    if x < lay.gutter && d.left > 0 {
+                        d.left -= 1;
+                    }
+                    let col = d.left as i32 + (x - lay.gutter - PAD + font.cw / 2).max(0) / font.cw;
+                    let p = if l >= d.buf.line_count() { d.buf.len() } else { d.pos_at(l, col as usize) };
+                    if d.anchor.is_none() {
+                        d.anchor = Some(d.cur);
+                    }
+                    d.cur = p;
+                    redraw = true;
+                }
+                Event::ButtonRelease(b) => {
+                    last_time = b.time;
+                    drag_sb = false;
+                    if b.detail == 1 && app.docs[app.act].sel().is_some() {
+                        app.reqs.push(Req::OwnPrimary);
+                    }
+                }
+                Event::SelectionClear(c) => {
+                    if c.selection == atoms.CLIPBOARD {
+                        app.clip = None;
+                    } else if c.selection == u32::from(AtomEnum::PRIMARY) {
+                        app.own_primary = false;
+                    }
+                }
+                Event::SelectionRequest(r) => {
+                    let data: Option<Vec<u8>> = if r.selection == atoms.CLIPBOARD {
+                        app.clip.clone()
+                    } else if r.selection == u32::from(AtomEnum::PRIMARY) {
+                        app.docs[app.act].sel_text()
+                    } else {
+                        None
+                    };
+                    let prop = if r.property == NONE { r.target } else { r.property };
+                    let mut ok = false;
+                    if let Some(data) = data {
+                        if r.target == atoms.TARGETS {
+                            let t = [atoms.TARGETS, atoms.UTF8_STRING, atoms.TEXT, AtomEnum::STRING.into(), atoms.TIMESTAMP];
+                            conn.change_property32(PropMode::REPLACE, r.requestor, prop, AtomEnum::ATOM, &t)?;
+                            ok = true;
+                        } else if r.target == atoms.TIMESTAMP {
+                            conn.change_property32(PropMode::REPLACE, r.requestor, prop, AtomEnum::INTEGER, &[last_time])?;
+                            ok = true;
+                        } else if r.target == atoms.UTF8_STRING || r.target == atoms.TEXT || r.target == u32::from(AtomEnum::STRING) {
+                            let ty = if r.target == atoms.TEXT { atoms.UTF8_STRING } else { r.target };
+                            let data = if r.target == u32::from(AtomEnum::STRING) {
+                                // STRING = Latin-1.
+                                String::from_utf8_lossy(&data).chars().map(|c| if (c as u32) < 256 { c as u8 } else { b'?' }).collect()
+                            } else {
+                                data
+                            };
+                            if data.len() + 1024 > out.maxreq.min(256 * 1024) {
+                                conn.change_window_attributes(r.requestor, &ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE))?;
+                                conn.change_property32(PropMode::REPLACE, r.requestor, prop, atoms.INCR, &[data.len() as u32])?;
+                                incr_out.retain(|t| !(t.win == r.requestor && t.prop == prop));
+                                incr_out.push(IncrOut { win: r.requestor, prop, ty, data, off: 0 });
+                            } else {
+                                conn.change_property8(PropMode::REPLACE, r.requestor, prop, ty, &data)?;
+                            }
+                            ok = true;
+                        }
+                    }
+                    let ev = SelectionNotifyEvent {
+                        response_type: SELECTION_NOTIFY_EVENT, sequence: 0, time: r.time, requestor: r.requestor,
+                        selection: r.selection, target: r.target, property: if ok { prop } else { NONE },
+                    };
+                    conn.send_event(false, r.requestor, EventMask::NO_EVENT, ev)?;
+                    conn.flush()?;
+                }
+                Event::PropertyNotify(p) => {
+                    if p.window == win && p.atom == atoms.RPAD_SEL && p.state == Property::NEW_VALUE {
+                        if let Some(buf) = incr_in.as_mut() {
+                            let r = conn.get_property(true, win, atoms.RPAD_SEL, AtomEnum::ANY, 0, u32::MAX / 4)?.reply()?;
+                            if r.value.is_empty() {
+                                let data = incr_in.take().unwrap();
+                                app.paste_bytes(data);
+                                let lay = app.layout(&font, &fb);
+                                app.doc().ensure_visible(lay.rows, lay.cols);
+                                redraw = true;
+                            } else {
+                                buf.extend_from_slice(&r.value);
+                            }
+                        }
+                    } else if p.state == Property::DELETE {
+                        if let Some(i) = incr_out.iter().position(|t| t.win == p.window && t.prop == p.atom) {
+                            let t = &mut incr_out[i];
+                            let n = (t.data.len() - t.off).min(64 * 1024);
+                            conn.change_property8(PropMode::REPLACE, t.win, t.prop, t.ty, &t.data[t.off..t.off + n])?;
+                            t.off += n;
+                            if n == 0 {
+                                incr_out.remove(i);
+                            }
+                            conn.flush()?;
+                        }
+                    }
+                }
+                Event::SelectionNotify(s) if s.requestor == win => {
+                    let Some((sel, target)) = pending.take() else { continue };
+                    if s.property == NONE {
+                        if target == atoms.UTF8_STRING {
+                            conn.convert_selection(win, sel, AtomEnum::STRING.into(), atoms.RPAD_SEL, last_time)?;
+                            conn.flush()?;
+                            pending = Some((sel, AtomEnum::STRING.into()));
+                        } else {
+                            app.msg = "Papan klip kosong".into();
+                            redraw = true;
+                        }
+                        continue;
+                    }
+                    let r = conn.get_property(true, win, atoms.RPAD_SEL, AtomEnum::ANY, 0, u32::MAX / 4)?.reply()?;
+                    if r.type_ == atoms.INCR {
+                        incr_in = Some(Vec::new());
+                    } else {
+                        let v = if r.type_ == u32::from(AtomEnum::STRING) { r.value.iter().map(|&b| b as char).collect::<String>().into_bytes() } else { r.value };
+                        app.paste_bytes(v);
+                        let lay = app.layout(&font, &fb);
+                        app.doc().ensure_visible(lay.rows, lay.cols);
+                        redraw = true;
+                    }
+                }
+                _ => {}
+            }
+            // Permintaan ke X dari aksi aplikasi.
+            for r in std::mem::take(&mut app.reqs) {
+                match r {
+                    Req::OwnClipboard => {
+                        conn.set_selection_owner(win, atoms.CLIPBOARD, last_time)?;
+                    }
+                    Req::OwnPrimary => {
+                        if app.docs[app.act].sel().is_some() {
+                            conn.set_selection_owner(win, AtomEnum::PRIMARY.into(), last_time)?;
+                            app.own_primary = true;
+                        }
+                    }
+                    Req::Paste(a) => {
+                        let sel = if a == 0 { atoms.CLIPBOARD } else { a };
+                        let internal = if sel == atoms.CLIPBOARD { app.clip.clone() } else if app.own_primary { app.docs[app.act].sel_text() } else { None };
+                        if let Some(t) = internal {
+                            app.paste_bytes(t);
+                            let lay = app.layout(&font, &fb);
+                            app.doc().ensure_visible(lay.rows, lay.cols);
+                        } else {
+                            let _ = conn.delete_property(win, atoms.RPAD_SEL);
+                            conn.convert_selection(win, sel, atoms.UTF8_STRING, atoms.RPAD_SEL, last_time)?;
+                            pending = Some((sel, atoms.UTF8_STRING));
+                        }
+                    }
+                }
+            }
+            if app.quit {
+                return Ok(());
+            }
+            ev = conn.poll_for_event()?;
+        }
+        if redraw {
+            let t0 = timing.then(std::time::Instant::now);
+            app.draw(&mut font, &mut fb, focused);
+            let d = &app.docs[app.act];
+            let t = format!("{}{} - rpad", if d.modified() { "*" } else { "" }, d.path.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|| d.name()));
+            if t != title {
+                conn.change_property8(PropMode::REPLACE, win, AtomEnum::WM_NAME, AtomEnum::STRING, t.as_bytes())?;
+                conn.change_property8(PropMode::REPLACE, win, atoms._NET_WM_NAME, atoms.UTF8_STRING, t.as_bytes())?;
+                title = t;
+            }
+            out.present(&conn, win, gc, &mut fb)?;
+            if let Some(t0) = t0 {
+                eprintln!("rpad: bingkai {:.1} ms", t0.elapsed().as_secs_f64() * 1000.0);
+            }
+        }
+    }
+}

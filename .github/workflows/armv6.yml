@@ -1,0 +1,42 @@
+name: armv6
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y gcc-arm-linux-gnueabihf qemu-user
+      - run: rustup target add arm-unknown-linux-musleabihf
+      - name: Uji (x86_64)
+        run: cargo test --locked
+      - name: Build ARMv6
+        run: sh armv6/build-armv6-musl.sh
+      - name: Verifikasi ARMv6
+        run: |
+          B=target/arm-unknown-linux-musleabihf/release/rpad
+          arm-linux-gnueabihf-readelf -A $B | grep 'Tag_CPU_arch: v6'
+          qemu-arm -cpu arm1176 $B --version
+      - name: Siapkan berkas rilis
+        run: |
+          mkdir dist
+          cp target/arm-unknown-linux-musleabihf/release/rpad dist/rpad-armv6-musl
+          cp rpad.desktop dist/
+          cd dist && sha256sum * > SHA256SUMS
+      # Tanpa artefak Actions: hasil build hanya diunduh dari halaman Releases.
+      - name: Rilis (tag v*)
+        if: startsWith(github.ref, 'refs/tags/v')
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --generate-notes
+      - name: Rilis nightly (main)
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          gh release delete nightly --cleanup-tag --yes || true
+          gh release create nightly dist/* --prerelease --target "$GITHUB_SHA" \
+            --title "nightly" --notes "Build otomatis dari main ($GITHUB_SHA)"

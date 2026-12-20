@@ -1,0 +1,16 @@
+[package]
+name = "rpad"
+version = "0.1.0"
+edition = "2021"
+description = "Editor teks ringan untuk Raspberry Pi 1 (X11, render CPU)"
+
+[dependencies]
+x11rb = { version = "0.13", default-features = false }
+ab_glyph = { version = "0.2", default-features = false, features = ["std"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
