@@ -85,7 +85,15 @@ pub fn detect_shebang(first: &[u8]) -> Option<&'static Lang> {
     if s.contains("python") { pick("Python") } else if s.contains("sh") { pick("Shell") } else if s.contains("node") { pick("JavaScript") } else if s.contains("lua") { pick("Lua") } else if s.contains("php") { pick("PHP") } else { None }
 }
 
+pub fn all() -> impl Iterator<Item = &'static Lang> {
+    std::iter::once(&PLAIN).chain(LANGS.iter())
+}
+
 impl Lang {
+    /// Token komentar baris (untuk Komentari baris), bila ada.
+    pub fn comment(&self) -> Option<&'static str> {
+        self.line.first().copied()
+    }
     pub fn has_block(&self) -> bool {
         self.block.is_some()
     }

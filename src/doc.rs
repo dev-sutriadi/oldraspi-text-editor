@@ -117,6 +117,16 @@ impl Doc {
         self.path = Some(p);
         self.hl.truncate(1);
     }
+    pub fn set_lang(&mut self, l: &'static Lang) {
+        self.lang = l;
+        self.hl.truncate(1);
+    }
+    /// Dokumen dari teks, tanpa riwayat (tidak dianggap berubah).
+    pub fn from_text(t: &str, tabw: usize) -> Doc {
+        let mut d = Doc::new(tabw);
+        d.buf = Gap::new(t.as_bytes().to_vec());
+        d
+    }
     pub fn name(&self) -> String {
         match &self.path {
             Some(p) => p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.to_string_lossy().into_owned()),
@@ -484,6 +494,115 @@ impl Doc {
             self.anchor = Some(self.buf.line_start(l0));
             self.cur = self.buf.line_end(l1);
         }
+    }
+
+    /// Pasangan kurung di kursor (atau tepat sebelum kursor): (posisi kurung, posisi pasangannya).
+    pub fn brace_match(&self) -> Option<(usize, usize)> {
+        let n = self.buf.len();
+        let cand = [Some(self.cur).filter(|&p| p < n), self.cur.checked_sub(1)];
+        for p in cand.into_iter().flatten() {
+            let b = self.buf.byte(p);
+            let (open, close, fwd) = match b {
+                b'(' => (b'(', b')', true),
+                b'[' => (b'[', b']', true),
+                b'{' => (b'{', b'}', true),
+                b')' => (b'(', b')', false),
+                b']' => (b'[', b']', false),
+                b'}' => (b'{', b'}', false),
+                _ => continue,
+            };
+            let mut depth = 0i32;
+            let mut i = p;
+            let mut steps = 0;
+            loop {
+                let c = self.buf.byte(i);
+                if c == open {
+                    depth += if fwd { 1 } else { -1 };
+                } else if c == close {
+                    depth += if fwd { -1 } else { 1 };
+                }
+                if depth == 0 {
+                    return Some((p, i));
+                }
+                steps += 1;
+                if steps > 200_000 {
+                    break;
+                }
+                if fwd {
+                    i += 1;
+                    if i >= n {
+                        break;
+                    }
+                } else {
+                    if i == 0 {
+                        break;
+                    }
+                    i -= 1;
+                }
+            }
+            return Some((p, usize::MAX));
+        }
+        None
+    }
+    fn sel_lines(&self) -> (usize, usize) {
+        let (a, b) = self.sel().unwrap_or((self.cur, self.cur));
+        let (l0, mut l1) = (self.buf.line_of(a), self.buf.line_of(b));
+        if l1 > l0 && self.buf.line_start(l1) == b {
+            l1 -= 1;
+        }
+        (l0, l1)
+    }
+    /// Komentari / buka komentar baris-baris terpilih (seperti Ctrl+Q di SciTE).
+    pub fn toggle_comment(&mut self, tok: &str) {
+        let tok = tok.as_bytes();
+        let (l0, l1) = self.sel_lines();
+        let indent_end = |d: &Doc, l: usize| {
+            let mut i = d.buf.line_start(l);
+            while i < d.buf.line_end(l) && matches!(d.buf.byte(i), b' ' | b'\t') {
+                i += 1;
+            }
+            i
+        };
+        let all = (l0..=l1).all(|l| {
+            let i = indent_end(self, l);
+            i == self.buf.line_end(l) || self.buf.slice(i, (i + tok.len()).min(self.buf.line_end(l))) == tok
+        });
+        let had_sel = self.anchor.is_some();
+        self.begin();
+        for l in l0..=l1 {
+            let i = indent_end(self, l);
+            let e = self.buf.line_end(l);
+            if i == e {
+                continue;
+            }
+            if all {
+                let mut n = tok.len();
+                if i + n < e && self.buf.byte(i + n) == b' ' {
+                    n += 1;
+                }
+                self.replace(i, i + n, b"", Kind::Other);
+            } else {
+                let mut t = tok.to_vec();
+                t.push(b' ');
+                self.replace(i, i, &t, Kind::Other);
+            }
+        }
+        self.end_group();
+        if had_sel || l1 > l0 {
+            self.anchor = Some(self.buf.line_start(l0));
+            self.cur = self.buf.line_end(l1);
+        }
+    }
+    /// Ubah huruf seleksi (atau kata di kursor) menjadi besar/kecil.
+    pub fn change_case(&mut self, up: bool) {
+        let (a, b) = self.sel().unwrap_or_else(|| self.word_at(self.cur));
+        let t = String::from_utf8_lossy(&self.buf.slice(a, b)).into_owned();
+        let n = if up { t.to_uppercase() } else { t.to_lowercase() };
+        if n != t {
+            self.replace(a, b, n.as_bytes(), Kind::Other);
+        }
+        self.anchor = Some(a);
+        self.cur = a + n.len();
     }
 
     // ---------- cari ----------

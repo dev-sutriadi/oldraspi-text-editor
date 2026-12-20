@@ -1,11 +1,15 @@
 //! rpad: editor teks ringan. Render CPU, ditampilkan lewat X11 (x11rb murni Rust).
 mod buffer;
 mod doc;
+mod filedlg;
 mod gfx;
+mod menu;
 mod syntax;
 
 use doc::{Doc, Kind};
+use filedlg::{FileDlg, Res};
 use gfx::{Fb, Font, Out};
+use menu::{Cmd, Item, Menu};
 use std::path::{Path, PathBuf};
 use syntax::Tok;
 use x11rb::connection::Connection;
@@ -46,8 +50,6 @@ fn tok_color(t: Tok) -> u32 {
 
 #[derive(PartialEq, Clone, Copy)]
 enum PK {
-    Open,
-    SaveAs { close: bool },
     Find,
     Repl1,
     Repl2,
@@ -55,6 +57,7 @@ enum PK {
     Goto,
     AskClose(usize),
     AskQuit,
+    AskReload,
 }
 
 struct Prompt {
@@ -94,9 +97,18 @@ struct App {
     tab_rects: Vec<(i32, i32)>,
     line: Vec<u8>,
     toks: Vec<Tok>,
+    dlg: Option<FileDlg>,
+    menu: Menu,
+    show_ln: bool,
+    show_ws: bool,
+    show_cur: bool,
+    show_hidden: bool,
+    recent: Vec<PathBuf>,
+    font_size: f32,
 }
 
 struct Layout {
+    menuh: i32,
     tabh: i32,
     stath: i32,
     gutter: i32,
@@ -111,14 +123,15 @@ impl App {
         &mut self.docs[self.act]
     }
     fn layout(&self, f: &Font, fb: &Fb) -> Layout {
-        let tabh = f.lh + 8;
+        let menuh = Menu::height(f);
+        let tabh = menuh + f.lh + 8;
         let stath = f.lh + 6;
         let n = self.docs[self.act].buf.line_count();
         let digits = (n.max(1) as f64).log10() as i32 + 1;
-        let gutter = (digits.max(3) + 1) * f.cw + 6;
+        let gutter = if self.show_ln { (digits.max(3) + 1) * f.cw + 6 } else { 4 };
         let rows = ((fb.h - tabh - stath) / f.lh).max(1) as usize;
         let cols = ((fb.w - gutter - PAD - SB) / f.cw).max(1) as usize;
-        Layout { tabh, stath, gutter, rows, cols }
+        Layout { menuh, tabh, stath, gutter, rows, cols }
     }
     fn indent_unit(&self) -> Vec<u8> {
         if self.spaces { vec![b' '; self.tabw] } else { vec![b'\t'] }
@@ -144,6 +157,7 @@ impl App {
                 } else {
                     String::new()
                 };
+                self.add_recent(&p);
                 let cur = &self.docs[self.act];
                 if cur.path.is_none() && !cur.modified() && cur.buf.len() == 0 {
                     self.docs[self.act] = d;
@@ -157,7 +171,7 @@ impl App {
     }
     fn save(&mut self, close_after: bool) -> bool {
         if self.doc().path.is_none() {
-            self.ask(PK::SaveAs { close: close_after }, self.cwd_str(), true);
+            self.open_dlg(true, close_after);
             return false;
         }
         match self.doc().save() {
@@ -174,13 +188,61 @@ impl App {
             }
         }
     }
-    fn cwd_str(&self) -> String {
-        let d = self.docs[self.act].path.as_ref().and_then(|p| p.parent().map(Path::to_path_buf)).or_else(|| std::env::current_dir().ok()).unwrap_or_else(|| "/".into());
-        let mut s = d.to_string_lossy().into_owned();
-        if !s.ends_with('/') {
-            s.push('/');
+    fn open_dlg(&mut self, save: bool, close_after: bool) {
+        let d = &self.docs[self.act];
+        let dir = d.path.as_ref().and_then(|p| p.parent().map(Path::to_path_buf)).or_else(|| std::env::current_dir().ok()).unwrap_or_else(|| "/".into());
+        let name = if save { d.path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default() } else { String::new() };
+        let mut dl = FileDlg::new(save, dir, name, self.show_hidden);
+        dl.close_after = close_after;
+        self.prompt = None;
+        self.menu.close();
+        self.dlg = Some(dl);
+    }
+    fn add_recent(&mut self, p: &Path) {
+        let p = std::fs::canonicalize(p).unwrap_or(p.to_path_buf());
+        self.recent.retain(|q| q != &p);
+        self.recent.insert(0, p);
+        self.recent.truncate(8);
+        self.save_conf();
+    }
+    fn conf_path() -> Option<PathBuf> {
+        let base = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
+        Some(base.join("rpad").join("rpad.conf"))
+    }
+    fn load_conf(&mut self) {
+        let Some(p) = Self::conf_path() else { return };
+        let Ok(t) = std::fs::read_to_string(p) else { return };
+        for line in t.lines() {
+            let Some((k, v)) = line.split_once('=') else { continue };
+            match k.trim() {
+                "line_numbers" => self.show_ln = v.trim() == "1",
+                "whitespace" => self.show_ws = v.trim() == "1",
+                "current_line" => self.show_cur = v.trim() == "1",
+                "hidden_files" => self.show_hidden = v.trim() == "1",
+                "font_size" => {
+                    if let Ok(n) = v.trim().parse() {
+                        self.font_size = n;
+                    }
+                }
+                "recent" => self.recent.push(PathBuf::from(v.trim())),
+                _ => {}
+            }
         }
-        s
+    }
+    fn save_conf(&self) {
+        let Some(p) = Self::conf_path() else { return };
+        let b = |x: bool| if x { 1 } else { 0 };
+        let mut t = format!(
+            "line_numbers={}\nwhitespace={}\ncurrent_line={}\nhidden_files={}\nfont_size={}\n",
+            b(self.show_ln), b(self.show_ws), b(self.show_cur), b(self.show_hidden), self.font_size
+        );
+        for r in &self.recent {
+            t.push_str(&format!("recent={}\n", r.display()));
+        }
+        if let Some(d) = p.parent() {
+            let _ = std::fs::create_dir_all(d);
+        }
+        let _ = std::fs::write(p, t);
     }
     fn close_tab(&mut self, i: usize, force: bool) {
         if !force && self.docs[i].modified() {
@@ -275,40 +337,6 @@ impl App {
             None => false,
         }
     }
-    fn complete_path(&mut self) {
-        let Some(p) = &mut self.prompt else { return };
-        let (dir, pre) = match p.text.rfind('/') {
-            Some(i) => (p.text[..=i].to_string(), p.text[i + 1..].to_string()),
-            None => ("./".to_string(), p.text.clone()),
-        };
-        let Ok(rd) = std::fs::read_dir(if dir.is_empty() { "/" } else { &dir }) else { return };
-        let mut names: Vec<(String, bool)> = rd
-            .filter_map(|e| e.ok())
-            .map(|e| (e.file_name().to_string_lossy().into_owned(), e.path().is_dir()))
-            .filter(|(n, _)| n.starts_with(&pre) && (pre.starts_with('.') || !n.starts_with('.')))
-            .collect();
-        names.sort();
-        if names.is_empty() {
-            return;
-        }
-        let mut common = names[0].0.clone();
-        for (n, _) in &names[1..] {
-            while !n.starts_with(&common) {
-                common.pop();
-            }
-        }
-        let base = if p.text.contains('/') { dir } else { String::new() };
-        p.text = base + &common;
-        if names.len() == 1 && names[0].1 {
-            p.text.push('/');
-        }
-        p.fresh = false;
-        if names.len() > 1 {
-            let list: Vec<&str> = names.iter().take(8).map(|(n, _)| n.as_str()).collect();
-            self.msg = format!("{}{}", list.join("  "), if names.len() > 8 { "  …" } else { "" });
-        }
-    }
-
     fn prompt_key(&mut self, ks: u32, ch: Option<char>, ctrl: bool) {
         let Some(p) = self.prompt.as_mut() else { return };
         let kind = p.kind;
@@ -325,6 +353,20 @@ impl App {
                         self.prompt = None;
                         self.close_tab(i, true);
                     }
+                    _ if ks == 0xff1b => self.prompt = None,
+                    _ => {}
+                }
+                return;
+            }
+            PK::AskReload => {
+                match ch.map(|c| c.to_ascii_lowercase()) {
+                    Some('y') => {
+                        self.prompt = None;
+                        if let Some(p) = self.docs[self.act].path.clone() {
+                            self.reload(&p);
+                        }
+                    }
+                    Some('n') | Some('t') => self.prompt = None,
                     _ if ks == 0xff1b => self.prompt = None,
                     _ => {}
                 }
@@ -411,10 +453,6 @@ impl App {
                 }
                 changed = true;
             }
-            0xff09 if matches!(kind, PK::Open | PK::SaveAs { .. }) => {
-                self.complete_path();
-                return;
-            }
             0xff52 if kind == PK::Find || kind == PK::Repl1 => {
                 p.text = self.last_find.clone();
                 changed = true;
@@ -454,21 +492,6 @@ impl App {
     }
     fn prompt_done(&mut self, kind: PK, text: String) {
         match kind {
-            PK::Open => {
-                if !text.is_empty() {
-                    self.open_path(Path::new(&text));
-                }
-            }
-            PK::SaveAs { close } => {
-                if text.is_empty() || text.ends_with('/') {
-                    self.msg = "Nama berkas kosong".into();
-                    return;
-                }
-                let p = PathBuf::from(&text);
-                let p = if p.is_absolute() { p } else { std::env::current_dir().unwrap_or_default().join(p) };
-                self.doc().set_path(p);
-                self.save(close);
-            }
             PK::Find => {
                 if !text.is_empty() {
                     self.last_find = text;
@@ -505,14 +528,308 @@ impl App {
     }
 
     /// Mengembalikan true bila tampilan berubah.
-    fn key(&mut self, ks: u32, ch: Option<char>, shift: bool, ctrl: bool, alt: bool, font: &mut Font, rows: usize) {
+    fn menu_items(&self, m: usize) -> Vec<Item> {
+        use Cmd::*;
+        match m {
+            0 => {
+                let mut v = vec![
+                    Item::new("Baru", "Ctrl+N", New),
+                    Item::new("Buka…", "Ctrl+O", Open),
+                    Item::new("Muat ulang", "", Reload),
+                    Item::new("Simpan", "Ctrl+S", Save),
+                    Item::new("Simpan sebagai…", "Ctrl+Shift+S", SaveAs),
+                    Item::new("Tutup", "Ctrl+W", Close),
+                ];
+                if !self.recent.is_empty() {
+                    v.push(Item::sep());
+                    for (i, r) in self.recent.iter().enumerate() {
+                        let mut s = r.to_string_lossy().into_owned();
+                        if let Some(h) = std::env::var_os("HOME") {
+                            let h = h.to_string_lossy().into_owned();
+                            if s.starts_with(&h) {
+                                s = format!("~{}", &s[h.len()..]);
+                            }
+                        }
+                        let n = s.chars().count();
+                        if n > 48 {
+                            s = format!("…{}", s.chars().skip(n - 47).collect::<String>());
+                        }
+                        v.push(Item::new(&format!("{} {s}", i + 1), "", Recent(i)));
+                    }
+                }
+                v.push(Item::sep());
+                v.push(Item::new("Keluar", "Ctrl+Q", Quit));
+                v
+            }
+            1 => vec![
+                Item::new("Batalkan", "Ctrl+Z", Undo),
+                Item::new("Ulangi", "Ctrl+Y", Redo),
+                Item::sep(),
+                Item::new("Potong", "Ctrl+X", Cut),
+                Item::new("Salin", "Ctrl+C", Copy),
+                Item::new("Tempel", "Ctrl+V", Paste),
+                Item::new("Hapus", "Del", Delete),
+                Item::new("Pilih semua", "Ctrl+A", SelectAll),
+                Item::sep(),
+                Item::new("Gandakan baris", "Ctrl+D", DupLine),
+                Item::new("Hapus baris", "Ctrl+K", DelLine),
+                Item::new("Komentari baris", "Ctrl+/", Comment),
+                Item::new("Tambah indentasi", "Tab", Indent),
+                Item::new("Kurangi indentasi", "Shift+Tab", Unindent),
+                Item::new("Huruf besar", "Ctrl+Shift+U", Upper),
+                Item::new("Huruf kecil", "Ctrl+U", Lower),
+            ],
+            2 => vec![
+                Item::new("Cari…", "Ctrl+F", Find),
+                Item::new("Cari berikutnya", "F3", FindNext),
+                Item::new("Cari sebelumnya", "Shift+F3", FindPrev),
+                Item::new("Ganti…", "Ctrl+H", Replace),
+                Item::sep(),
+                Item::new("Ke baris…", "Ctrl+G", Goto),
+                Item::new("Ke pasangan kurung", "Ctrl+E", Brace),
+            ],
+            3 => vec![
+                Item::check("Nomor baris", "", LineNo, self.show_ln),
+                Item::check("Spasi dan tab", "", Whitespace, self.show_ws),
+                Item::check("Sorot baris aktif", "", CurLine, self.show_cur),
+                Item::sep(),
+                Item::new("Perbesar", "Ctrl+=", ZoomIn),
+                Item::new("Perkecil", "Ctrl+-", ZoomOut),
+                Item::new("Ukuran normal", "Ctrl+0", ZoomReset),
+                Item::sep(),
+                Item::new("Tab berikutnya", "Ctrl+Tab", NextTab),
+                Item::new("Tab sebelumnya", "Ctrl+Shift+Tab", PrevTab),
+            ],
+            4 => {
+                let cur = self.docs[self.act].lang.name;
+                syntax::all().enumerate().map(|(i, l)| Item::check(l.name, "", Lang(i), l.name == cur)).collect()
+            }
+            _ => vec![Item::new("Pintasan keyboard", "F1", Help), Item::new("Tentang rpad", "", About)],
+        }
+    }
+    fn open_menu(&mut self, m: usize, kbd: bool) {
+        self.menu.open = Some(m);
+        self.menu.items = self.menu_items(m);
+        self.menu.hover = None;
+        if kbd {
+            self.menu.step(1);
+        }
+    }
+
+    fn run(&mut self, c: Cmd, rows: usize) {
+        use Cmd::*;
+        self.menu.close();
+        let unit = self.indent_unit();
+        match c {
+            New => {
+                self.docs.push(Doc::new(self.tabw));
+                self.act = self.docs.len() - 1;
+            }
+            Open => self.open_dlg(false, false),
+            Save => {
+                self.save(false);
+            }
+            SaveAs => self.open_dlg(true, false),
+            Reload => {
+                let d = &self.docs[self.act];
+                match d.path.clone() {
+                    Some(p) if d.modified() => {
+                        let _ = p;
+                        self.ask(PK::AskReload, String::new(), false);
+                    }
+                    Some(p) => self.reload(&p),
+                    None => self.msg = "Berkas belum pernah disimpan".into(),
+                }
+            }
+            Close => self.close_tab(self.act, false),
+            Quit => self.try_quit(),
+            Recent(i) => {
+                if let Some(p) = self.recent.get(i).cloned() {
+                    self.open_path(&p);
+                }
+            }
+            Undo => {
+                if !self.doc().undo() {
+                    self.msg = "Tidak ada yang bisa dibatalkan".into();
+                }
+            }
+            Redo => {
+                self.doc().redo();
+            }
+            Cut => self.copy(true),
+            Copy => self.copy(false),
+            Paste => self.reqs.push(Req::Paste(0)),
+            Delete => self.doc().delete(false),
+            SelectAll => {
+                let d = self.doc();
+                d.anchor = Some(0);
+                d.cur = d.buf.len();
+                self.reqs.push(Req::OwnPrimary);
+            }
+            DupLine => {
+                let d = self.doc();
+                let l = d.buf.line_of(d.cur);
+                let (a, b) = (d.buf.line_start(l), d.buf.line_end(l));
+                let mut t = d.buf.slice(a, b);
+                t.insert(0, b'\n');
+                let keep = d.cur;
+                d.replace(b, b, &t, Kind::Other);
+                d.cur = keep + t.len();
+            }
+            DelLine => {
+                let d = self.doc();
+                let l = d.buf.line_of(d.cur);
+                let (a, b) = (d.buf.line_start(l), (d.buf.line_end(l) + 1).min(d.buf.len()));
+                d.replace(a, b, b"", Kind::Other);
+            }
+            Comment => match self.docs[self.act].lang.comment() {
+                Some(t) => self.doc().toggle_comment(t),
+                None => self.msg = "Bahasa ini tidak punya komentar baris".into(),
+            },
+            Upper => self.doc().change_case(true),
+            Lower => self.doc().change_case(false),
+            Indent => self.doc().indent(false, &unit),
+            Unindent => self.doc().indent(true, &unit),
+            Find => {
+                let pre = self.docs[self.act].sel_text().filter(|t| t.len() < 200 && !t.contains(&b'\n')).map(|t| String::from_utf8_lossy(&t).into_owned());
+                let t = pre.unwrap_or_else(|| self.last_find.clone());
+                self.ask(PK::Find, t, true);
+                if let Some((a, _)) = self.docs[self.act].sel() {
+                    self.prompt.as_mut().unwrap().origin = a;
+                }
+            }
+            FindNext => self.find_next(false),
+            FindPrev => self.find_next(true),
+            Replace => {
+                let pre = self.docs[self.act].sel_text().filter(|t| t.len() < 200 && !t.contains(&b'\n')).map(|t| String::from_utf8_lossy(&t).into_owned());
+                let t = pre.unwrap_or_else(|| self.last_find.clone());
+                self.ask(PK::Repl1, t, true);
+            }
+            Goto => self.ask(PK::Goto, String::new(), false),
+            Brace => {
+                let d = self.doc();
+                match d.brace_match() {
+                    Some((_, m)) if m != usize::MAX => {
+                        // Kursor ke sisi yang sama dari pasangan.
+                        let p = if m > d.cur { m + 1 } else { m };
+                        d.goto(p.min(d.buf.len()), false);
+                    }
+                    Some(_) => self.msg = "Kurung tidak berpasangan".into(),
+                    None => self.msg = "Kursor tidak di samping kurung".into(),
+                }
+            }
+            LineNo => {
+                self.show_ln = !self.show_ln;
+                self.save_conf();
+            }
+            Whitespace => {
+                self.show_ws = !self.show_ws;
+                self.save_conf();
+            }
+            CurLine => {
+                self.show_cur = !self.show_cur;
+                self.save_conf();
+            }
+            ZoomIn => self.zoom(self.font_size + 1.0),
+            ZoomOut => self.zoom(self.font_size - 1.0),
+            ZoomReset => self.zoom(default_font_size()),
+            NextTab => self.act = (self.act + 1) % self.docs.len(),
+            PrevTab => self.act = (self.act + self.docs.len() - 1) % self.docs.len(),
+            Lang(i) => {
+                if let Some(l) = syntax::all().nth(i) {
+                    self.doc().set_lang(l);
+                }
+            }
+            Help => {
+                self.docs.push(Doc::from_text(HELP, self.tabw));
+                self.act = self.docs.len() - 1;
+            }
+            About => {
+                self.msg = format!("rpad {} — editor teks ringan untuk Raspberry Pi 1 (Rust, X11, tanpa GTK)", env!("CARGO_PKG_VERSION"));
+            }
+            Nop => {}
+        }
+        let _ = rows;
+    }
+    fn zoom(&mut self, s: f32) {
+        self.font_size = s.clamp(7.0, 48.0);
+        self.save_conf();
+    }
+    fn reload(&mut self, p: &Path) {
+        match Doc::open(p, self.tabw) {
+            Ok(mut d) => {
+                let old = &self.docs[self.act];
+                d.top = old.top;
+                d.cur = old.cur.min(d.buf.len());
+                while d.cur > 0 && d.buf.byte(d.cur) & 0xc0 == 0x80 {
+                    d.cur -= 1;
+                }
+                self.docs[self.act] = d;
+                self.msg = "Dimuat ulang dari disk".into();
+            }
+            Err(e) => self.msg = format!("Gagal memuat ulang: {e}"),
+        }
+    }
+
+    fn menu_key(&mut self, ks: u32, ch: Option<char>, rows: usize) {
+        let Some(m) = self.menu.open else { return };
+        let n = menu::TITLES.len();
+        match ks {
+            0xff1b | 0xffc7 => self.menu.close(),
+            0xff52 => self.menu.step(-1),
+            0xff54 => self.menu.step(1),
+            0xff51 => self.open_menu((m + n - 1) % n, true),
+            0xff53 => self.open_menu((m + 1) % n, true),
+            0xff0d | 0xff8d | 0x20 => {
+                if let Some(c) = self.menu.hover.and_then(|h| self.menu.items.get(h)).map(|i| i.cmd) {
+                    self.run(c, rows);
+                }
+            }
+            _ => {
+                // Huruf pertama item.
+                if let Some(c) = ch.map(|c| c.to_lowercase().next().unwrap_or(c)) {
+                    if let Some(i) = self.menu.items.iter().position(|it| it.label != "-" && it.label.to_lowercase().starts_with(c)) {
+                        let cmd = self.menu.items[i].cmd;
+                        self.run(cmd, rows);
+                    }
+                }
+            }
+        }
+    }
+
+    fn key(&mut self, ks: u32, ch: Option<char>, shift: bool, ctrl: bool, alt: bool, rows: usize) {
+        if matches!(ks, 0xffe1..=0xffee | 0xfe03) {
+            return; // tombol pengubah saja
+        }
+        if let Some(dl) = self.dlg.as_mut() {
+            match dl.key(ks, ch, ctrl, alt) {
+                Res::None => {}
+                Res::Cancel => self.dlg = None,
+                Res::Accept(p) => self.dlg_accept(p),
+            }
+            return;
+        }
+        if self.menu.open.is_some() {
+            return self.menu_key(ks, ch, rows);
+        }
+        if ks == 0xffc7 {
+            // F10
+            self.prompt = None;
+            return self.open_menu(0, true);
+        }
+        if alt && !ctrl {
+            if let Some(c) = ch.map(|c| c.to_ascii_lowercase()) {
+                if let Some(i) = menu::TITLES.iter().position(|t| t.1 == c) {
+                    self.prompt = None;
+                    return self.open_menu(i, true);
+                }
+            }
+        }
         if self.prompt.is_some() {
             self.prompt_key(ks, ch, ctrl);
             return;
         }
-        if !matches!(ks, 0xffe1..=0xffee) {
-            self.msg.clear();
-        }
+        self.msg.clear();
         let lower = ch.map(|c| c.to_ascii_lowercase());
         let page = rows.saturating_sub(1).max(1) as isize;
         let ks = match ks {
@@ -529,99 +846,71 @@ impl App {
             0xff8d => 0xff0d,
             k => k,
         };
+        // Tombol fungsi
+        let fcmd = match (ks, shift) {
+            (0xffbe, _) => Some(Cmd::Help),
+            (0xffc0, false) => Some(Cmd::FindNext),
+            (0xffc0, true) => Some(Cmd::FindPrev),
+            _ => None,
+        };
+        if let Some(c) = fcmd {
+            return self.run(c, rows);
+        }
         if ctrl {
-            match (lower, ks) {
-                (Some('n'), _) => {
-                    self.docs.push(Doc::new(self.tabw));
-                    self.act = self.docs.len() - 1;
-                }
-                (Some('o'), _) => self.ask(PK::Open, self.cwd_str(), false),
-                (Some('s'), _) if shift => {
-                    let t = self.docs[self.act].path.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|| self.cwd_str());
-                    self.ask(PK::SaveAs { close: false }, t, false);
-                }
-                (Some('s'), _) => {
-                    self.save(false);
-                }
-                (Some('w'), _) => self.close_tab(self.act, false),
-                (Some('q'), _) => self.try_quit(),
-                (Some('z'), _) if shift => {
-                    self.doc().redo();
-                }
-                (Some('z'), _) => {
-                    if !self.doc().undo() {
-                        self.msg = "Tidak ada yang bisa dibatalkan".into();
-                    }
-                }
-                (Some('y'), _) => {
-                    self.doc().redo();
-                }
-                (Some('x'), _) => self.copy(true),
-                (Some('c'), _) => self.copy(false),
-                (_, 0xff63) => self.copy(false),
-                (Some('v'), _) => self.reqs.push(Req::Paste(0)),
-                (Some('a'), _) => {
-                    let d = self.doc();
-                    d.anchor = Some(0);
-                    d.cur = d.buf.len();
-                    self.reqs.push(Req::OwnPrimary);
-                }
-                (Some('f'), _) => {
-                    let pre = self.docs[self.act].sel_text().filter(|t| t.len() < 200 && !t.contains(&b'\n')).map(|t| String::from_utf8_lossy(&t).into_owned());
-                    let t = pre.unwrap_or_else(|| self.last_find.clone());
-                    self.ask(PK::Find, t, true);
-                    if let Some((a, _)) = self.docs[self.act].sel() {
-                        self.prompt.as_mut().unwrap().origin = a;
-                    }
-                }
-                (Some('h'), _) | (Some('r'), _) => {
-                    let pre = self.docs[self.act].sel_text().filter(|t| t.len() < 200 && !t.contains(&b'\n')).map(|t| String::from_utf8_lossy(&t).into_owned());
-                    let t = pre.unwrap_or_else(|| self.last_find.clone());
-                    self.ask(PK::Repl1, t, true);
-                }
-                (Some('g'), _) => self.find_next(shift),
-                (Some('l'), _) => self.ask(PK::Goto, String::new(), false),
-                (Some('d'), _) => {
-                    let d = self.doc();
-                    let l = d.buf.line_of(d.cur);
-                    let (a, b) = (d.buf.line_start(l), d.buf.line_end(l));
-                    let mut t = d.buf.slice(a, b);
-                    t.insert(0, b'\n');
-                    let keep = d.cur;
-                    d.replace(b, b, &t, Kind::Other);
-                    d.cur = keep + t.len();
-                }
-                (Some('k'), _) => {
-                    let d = self.doc();
-                    let l = d.buf.line_of(d.cur);
-                    let (a, b) = (d.buf.line_start(l), (d.buf.line_end(l) + 1).min(d.buf.len()));
-                    d.replace(a, b, b"", Kind::Other);
-                }
-                (Some('=') | Some('+'), _) | (_, 0xffab) => font.resize(font.size + 1.0),
-                (Some('-'), _) | (_, 0xffad) => font.resize(font.size - 1.0),
-                (Some('0'), _) => font.resize(default_font_size()),
-                (_, 0xff09) | (_, 0xff56) => self.act = (self.act + 1) % self.docs.len(),
-                (_, 0xfe20) | (_, 0xff55) => self.act = (self.act + self.docs.len() - 1) % self.docs.len(),
-                (_, 0xff51) => self.doc().left(shift, true),
-                (_, 0xff53) => self.doc().right(shift, true),
-                (_, 0xff52) => {
+            let cmd = match (lower, ks) {
+                (Some('n'), _) => Cmd::New,
+                (Some('o'), _) => Cmd::Open,
+                (Some('s'), _) if shift => Cmd::SaveAs,
+                (Some('s'), _) => Cmd::Save,
+                (Some('w'), _) => Cmd::Close,
+                (Some('q'), _) => Cmd::Quit,
+                (Some('z'), _) if shift => Cmd::Redo,
+                (Some('z'), _) => Cmd::Undo,
+                (Some('y'), _) => Cmd::Redo,
+                (Some('x'), _) => Cmd::Cut,
+                (Some('c'), _) | (_, 0xff63) => Cmd::Copy,
+                (Some('v'), _) => Cmd::Paste,
+                (Some('a'), _) => Cmd::SelectAll,
+                (Some('f'), _) => Cmd::Find,
+                (Some('h'), _) | (Some('r'), _) => Cmd::Replace,
+                (Some('g'), _) | (Some('l'), _) => Cmd::Goto,
+                (Some('e'), _) => Cmd::Brace,
+                (Some('d'), _) => Cmd::DupLine,
+                (Some('k'), _) => Cmd::DelLine,
+                (Some('u'), _) if shift => Cmd::Upper,
+                (Some('u'), _) => Cmd::Lower,
+                (Some('/'), _) | (_, 0xffaf) => Cmd::Comment,
+                (Some('=') | Some('+'), _) | (_, 0xffab) => Cmd::ZoomIn,
+                (Some('-'), _) | (_, 0xffad) => Cmd::ZoomOut,
+                (Some('0'), _) => Cmd::ZoomReset,
+                (_, 0xff09) | (_, 0xff56) => Cmd::NextTab,
+                (_, 0xfe20) | (_, 0xff55) => Cmd::PrevTab,
+                _ => Cmd::Nop,
+            };
+            if cmd != Cmd::Nop {
+                return self.run(cmd, rows);
+            }
+            match ks {
+                0xff51 => self.doc().left(shift, true),
+                0xff53 => self.doc().right(shift, true),
+                0xff52 => {
                     let d = self.doc();
                     d.top = d.top.saturating_sub(1);
                     return;
                 }
-                (_, 0xff54) => {
+                0xff54 => {
                     let d = self.doc();
                     d.top += 1;
                     d.clamp_top(rows);
                     return;
                 }
-                (_, 0xff50) => self.doc().goto(0, shift),
-                (_, 0xff57) => {
+                0xff50 => self.doc().goto(0, shift),
+                0xff57 => {
                     let n = self.docs[self.act].buf.len();
                     self.doc().goto(n, shift);
                 }
-                (_, 0xff08) => self.doc().backspace(true),
-                (_, 0xffff) => self.doc().delete(true),
+                0xff08 => self.doc().backspace(true),
+                0xffff => self.doc().delete(true),
                 _ => return,
             }
             if shift {
@@ -687,13 +976,30 @@ impl App {
             self.reqs.push(Req::OwnPrimary);
         }
     }
+    fn dlg_accept(&mut self, p: PathBuf) {
+        let Some(dl) = self.dlg.take() else { return };
+        if dl.hidden != self.show_hidden {
+            self.show_hidden = dl.hidden;
+            self.save_conf();
+        }
+        if dl.save {
+            self.doc().set_path(p.clone());
+            if self.save(dl.close_after) {
+                self.add_recent(&p);
+            }
+        } else {
+            self.open_path(&p);
+        }
+    }
 
     fn draw(&mut self, f: &mut Font, fb: &mut Fb, focused: bool) {
         let lay = self.layout(f, fb);
         let (w, h) = (fb.w, fb.h);
         fb.px.fill(BG);
+        let mh = lay.menuh;
         // Bilah tab
-        fb.rect(0, 0, w, lay.tabh, BAR);
+        fb.rect(0, mh, w, lay.tabh - mh, BAR);
+        fb.rect(0, mh, w, 1, BORDER);
         fb.rect(0, lay.tabh - 1, w, 1, BORDER);
         self.tab_rects.clear();
         let mut x = 0;
@@ -701,11 +1007,11 @@ impl App {
             let name = format!("{}{}", if d.modified() { "*" } else { "" }, d.name());
             let tw = (name.chars().count() as i32 * f.cw + 20).min(28 * f.cw);
             if i == self.act {
-                fb.rect(x, 2, tw, lay.tabh - 2, TABACT);
-                fb.rect(x, 2, tw, 2, ACCENT);
+                fb.rect(x, mh + 2, tw, lay.tabh - mh - 2, TABACT);
+                fb.rect(x, mh + 2, tw, 2, ACCENT);
             }
-            fb.rect(x + tw, 5, 1, lay.tabh - 10, BORDER);
-            f.text(fb, x + 10, 4 + (lay.tabh - 4 - f.lh) / 2, &name, if i == self.act { FG } else { 0x505050 }, tw - 14);
+            fb.rect(x + tw, mh + 5, 1, lay.tabh - mh - 10, BORDER);
+            f.text(fb, x + 10, mh + 4 + (lay.tabh - mh - 4 - f.lh) / 2, &name, if i == self.act { FG } else { 0x505050 }, tw - 14);
             self.tab_rects.push((x, x + tw));
             x += tw + 1;
         }
@@ -717,7 +1023,10 @@ impl App {
         let cur_line = d.buf.line_of(d.cur);
         let lines = d.buf.line_count();
         let tx = lay.gutter + PAD;
-        fb.rect(0, lay.tabh, lay.gutter, h - lay.tabh - lay.stath, GUT);
+        if self.show_ln {
+            fb.rect(0, lay.tabh, lay.gutter, h - lay.tabh - lay.stath, GUT);
+        }
+        let brace = if sel.is_none() { d.brace_match() } else { None };
         let mut st = d.hl_state(top);
         for r in 0..lay.rows {
             let l = top + r;
@@ -728,12 +1037,14 @@ impl App {
             let (ls, le) = (d.buf.line_start(l), d.buf.line_end(l));
             d.buf.slice_into(ls, le, &mut self.line);
             st = d.lang.line(&self.line, st, &mut self.toks);
-            if l == cur_line && sel.is_none() {
+            if l == cur_line && sel.is_none() && self.show_cur {
                 fb.rect(tx - PAD, y, w - tx + PAD - SB, f.lh, CURLINE);
             }
-            let num = (l + 1).to_string();
-            let nx = lay.gutter - 6 - num.len() as i32 * f.cw;
-            f.text(fb, nx, y, &num, if l == cur_line { FG } else { DIM }, w);
+            if self.show_ln {
+                let num = (l + 1).to_string();
+                let nx = lay.gutter - 6 - num.len() as i32 * f.cw;
+                f.text(fb, nx, y, &num, if l == cur_line { FG } else { DIM }, w);
+            }
             // Seleksi sampai akhir baris
             if let Some((a, b)) = sel {
                 if a <= le && b > le && le >= ls {
@@ -764,8 +1075,20 @@ impl App {
                             fb.rect(x0, y, vx + wcol as i32 * f.cw - x0, f.lh, SELBG);
                         }
                     }
+                    if let Some((bp, bm)) = brace {
+                        if p == bp || p == bm {
+                            let ok = bm != usize::MAX;
+                            fb.rect(vx, y, f.cw, f.lh, if ok { 0xc8f0c8 } else { 0xf8c0c0 });
+                        }
+                    }
                     if ch != ' ' && col >= d.left {
                         f.draw(fb, vx, y, ch, tok_color(self.toks[i]));
+                    } else if self.show_ws && col >= d.left {
+                        if b == b'\t' {
+                            f.draw(fb, vx, y, '→', 0xc0c0c0);
+                        } else if b == b' ' {
+                            f.draw(fb, vx, y, '·', 0xc0c0c0);
+                        }
                     }
                 }
                 col += wcol;
@@ -810,8 +1133,6 @@ impl App {
         f.text(fb, w - rw - 8, ty, &right, 0x404040, rw + 2);
         if let Some(p) = &self.prompt {
             let label = match p.kind {
-                PK::Open => "Buka: ",
-                PK::SaveAs { .. } => "Simpan sebagai: ",
                 PK::Find => "Cari: ",
                 PK::Repl1 => "Ganti, cari: ",
                 PK::Repl2 => "Ganti dengan: ",
@@ -819,6 +1140,7 @@ impl App {
                 PK::Goto => "Ke baris: ",
                 PK::AskClose(_) => "Simpan perubahan? y=simpan  n=buang  Esc=batal",
                 PK::AskQuit => "Ada berkas belum disimpan. y=simpan semua  n=keluar tanpa simpan  Esc=batal",
+                PK::AskReload => "Buang perubahan dan muat ulang dari disk? y=ya  n=tidak",
             };
             let lw = f.text(fb, 8, ty, label, ACCENT, w - rw - 24);
             let maxw = w - rw - 24 - lw;
@@ -831,14 +1153,59 @@ impl App {
                 fb.rect(sx, ty, shown.chars().count() as i32 * f.cw, f.lh, SELBG);
             }
             let used = f.text(fb, sx, ty, &shown, FG, maxw);
-            if !matches!(p.kind, PK::ReplAsk | PK::AskClose(_) | PK::AskQuit) {
+            if !matches!(p.kind, PK::ReplAsk | PK::AskClose(_) | PK::AskQuit | PK::AskReload) {
                 fb.rect(sx + used, ty, 2, f.lh, 0x000000);
             }
         } else {
             f.text(fb, 8, ty, &self.msg, FG, w - rw - 24);
         }
+        // Menu dan dialog di atas segalanya.
+        self.menu.draw_bar(fb, f);
+        fb.rect(0, mh - 1, w, 1, BORDER);
+        if let Some(dl) = self.dlg.as_mut() {
+            dl.draw(fb, f);
+        }
+        self.menu.draw_drop(fb, f);
     }
 }
+
+const HELP: &str = "rpad — pintasan keyboard
+
+Menu: F10 atau Alt+huruf bergaris bawah (Alt+B Berkas, Alt+S Sunting, Alt+C Cari,
+Alt+T Tampilan, Alt+H Bahasa, Alt+N Bantuan). Panah untuk memilih, Enter menjalankan.
+
+Berkas
+  Ctrl+N  baru              Ctrl+O  buka (dialog)       Ctrl+S  simpan
+  Ctrl+Shift+S  simpan sebagai                          Ctrl+W  tutup tab
+  Ctrl+Q  keluar            Ctrl+Tab / Ctrl+PgDn  tab berikut   Alt+1..9  tab ke-N
+  Klik tengah pada tab = tutup tab
+
+Dialog berkas
+  Panah/PgUp/PgDn  pilih    Enter / klik ganda  buka folder atau berkas
+  Backspace (nama kosong) / Alt+Atas  folder induk      Tab  lengkapi nama
+  Ketik nama  langsung mencari di daftar                Ctrl+H  berkas tersembunyi
+
+Sunting
+  Ctrl+Z  batalkan          Ctrl+Y / Ctrl+Shift+Z  ulangi
+  Ctrl+X/C/V  potong/salin/tempel (tanpa seleksi: seluruh baris)
+  Ctrl+A  pilih semua       Ctrl+D  gandakan baris      Ctrl+K  hapus baris
+  Ctrl+/  komentari baris   Tab / Shift+Tab  indentasi blok
+  Ctrl+Shift+U / Ctrl+U  huruf besar / kecil
+  Ctrl+Kiri/Kanan  per kata Ctrl+Backspace/Del  hapus per kata
+
+Cari
+  Ctrl+F  cari bertahap (huruf kecil semua = tidak peka huruf besar)
+  F3 / Shift+F3  berikut / sebelumnya                   Ctrl+H  ganti
+  Ctrl+G  ke baris          Ctrl+E  ke pasangan kurung
+
+Tampilan
+  Ctrl+= / Ctrl+- / Ctrl+0  ukuran font                 menu Tampilan: nomor baris,
+  spasi dan tab, sorot baris aktif (tersimpan di ~/.config/rpad/rpad.conf)
+
+Mouse
+  Klik ganda / tiga kali  pilih kata / baris            Klik tengah  tempel PRIMARY
+  Roda  gulir (Shift+roda: mendatar)                    Bilah kanan  seret untuk gulir
+";
 
 fn default_font_size() -> f32 {
     std::env::var("RPAD_FONT_SIZE").ok().and_then(|s| s.parse().ok()).unwrap_or(13.0)
@@ -928,7 +1295,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         depth, win, screen.root, 0, 0, w0, h0, 0, WindowClass::INPUT_OUTPUT, 0,
         &CreateWindowAux::new().background_pixel(screen.white_pixel).bit_gravity(Gravity::NORTH_WEST).event_mask(
             EventMask::EXPOSURE | EventMask::KEY_PRESS | EventMask::BUTTON_PRESS | EventMask::BUTTON_RELEASE
-                | EventMask::BUTTON1_MOTION | EventMask::STRUCTURE_NOTIFY | EventMask::PROPERTY_CHANGE | EventMask::FOCUS_CHANGE,
+                | EventMask::POINTER_MOTION | EventMask::STRUCTURE_NOTIFY | EventMask::PROPERTY_CHANGE | EventMask::FOCUS_CHANGE,
         ),
     )?;
     conn.create_gc(gc, win, &CreateGCAux::new())?;
@@ -938,13 +1305,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     conn.flush()?;
 
     let mut keys = Keys::load(&conn)?;
-    let mut font = Font::load(default_font_size());
     let mut fb = Fb::new(w0 as i32, h0 as i32);
     let mut app = App {
         docs: vec![Doc::new(tabw)], act: 0, prompt: None, msg: String::new(), clip: None, own_primary: false,
         last_find: String::new(), last_repl: String::new(), reqs: vec![], tabw, spaces, quit: false,
-        tab_rects: vec![], line: vec![], toks: vec![],
+        tab_rects: vec![], line: vec![], toks: vec![], dlg: None, menu: Menu::new(), show_ln: true, show_ws: false,
+        show_cur: true, show_hidden: false, recent: vec![], font_size: default_font_size(),
     };
+    app.load_conf();
+    if std::env::var_os("RPAD_FONT_SIZE").is_some() {
+        app.font_size = default_font_size();
+    }
+    let mut font = Font::load(app.font_size);
     for a in &args {
         app.open_path(Path::new(a));
     }
@@ -961,10 +1333,45 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut incr_out: Vec<IncrOut> = vec![];
     let mut title = String::new();
     let timing = std::env::var_os("RPAD_TIMING").is_some();
+    let mut stash: Option<Event> = None;
+    macro_rules! handle_reqs {
+        () => {
+            // Permintaan ke X dari aksi aplikasi.
+            for r in std::mem::take(&mut app.reqs) {
+                match r {
+                    Req::OwnClipboard => {
+                        conn.set_selection_owner(win, atoms.CLIPBOARD, last_time)?;
+                    }
+                    Req::OwnPrimary => {
+                        if app.docs[app.act].sel().is_some() {
+                            conn.set_selection_owner(win, AtomEnum::PRIMARY.into(), last_time)?;
+                            app.own_primary = true;
+                        }
+                    }
+                    Req::Paste(a) => {
+                        let sel = if a == 0 { atoms.CLIPBOARD } else { a };
+                        let internal = if sel == atoms.CLIPBOARD { app.clip.clone() } else if app.own_primary { app.docs[app.act].sel_text() } else { None };
+                        if let Some(t) = internal {
+                            app.paste_bytes(t);
+                            let lay = app.layout(&font, &fb);
+                            app.doc().ensure_visible(lay.rows, lay.cols);
+                        } else {
+                            let _ = conn.delete_property(win, atoms.RPAD_SEL);
+                            conn.convert_selection(win, sel, atoms.UTF8_STRING, atoms.RPAD_SEL, last_time)?;
+                            pending = Some((sel, atoms.UTF8_STRING));
+                        }
+                    }
+                }
+            }
+        };
+    }
 
     loop {
         let mut redraw = false;
-        let mut ev = Some(conn.wait_for_event()?);
+        let mut ev = Some(match stash.take() {
+            Some(e) => e,
+            None => conn.wait_for_event()?,
+        });
         while let Some(e) = ev.take() {
             let lay = app.layout(&font, &fb);
             match e {
@@ -995,7 +1402,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     let ks = keys.keysym(k.detail, st);
                     let (shift, ctrl, alt) = (st & 1 != 0, st & 4 != 0, st & 8 != 0);
                     let ch = ks_char(ks);
-                    app.key(ks, ch, shift, ctrl, alt, &mut font, lay.rows);
+                    app.key(ks, ch, shift, ctrl, alt, lay.rows);
                     if app.prompt.is_none() {
                         let lay = app.layout(&font, &fb);
                         let d = app.doc();
@@ -1013,6 +1420,36 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     let (x, y) = (b.event_x as i32, b.event_y as i32);
                     let shift = u16::from(b.state) & 1 != 0;
                     redraw = true;
+                    if app.menu.open.is_some() {
+                        if let Some(i) = app.menu.item_at(&font, x, y) {
+                            let c = app.menu.items[i].cmd;
+                            app.run(c, lay.rows);
+                        } else if let (true, Some(t)) = (y < lay.menuh, app.menu.title_at(x)) {
+                            if app.menu.open == Some(t) {
+                                app.menu.close();
+                            } else {
+                                app.open_menu(t, false);
+                            }
+                        } else {
+                            app.menu.close();
+                        }
+                        continue;
+                    }
+                    if let Some(dl) = app.dlg.as_mut() {
+                        match dl.click(x, y, b.detail, b.time, font.lh) {
+                            Res::None => {}
+                            Res::Cancel => app.dlg = None,
+                            Res::Accept(p) => app.dlg_accept(p),
+                        }
+                        continue;
+                    }
+                    if y < lay.menuh {
+                        if let (1, Some(t)) = (b.detail, app.menu.title_at(x)) {
+                            app.prompt = None;
+                            app.open_menu(t, false);
+                        }
+                        continue;
+                    }
                     if y < lay.tabh {
                         if let Some(i) = app.tab_rects.iter().position(|&(a, z)| x >= a && x < z) {
                             match b.detail {
@@ -1090,10 +1527,34 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Event::MotionNotify(m) => {
                     // Ambil hanya gerakan terakhir.
                     let mut m = m;
-                    while let Some(Event::MotionNotify(n)) = conn.poll_for_event()? {
-                        m = n;
+                    while let Some(n) = conn.poll_for_event()? {
+                        match n {
+                            Event::MotionNotify(n) => m = n,
+                            other => {
+                                stash = Some(other);
+                                break;
+                            }
+                        }
                     }
                     let (x, y) = (m.event_x as i32, m.event_y as i32);
+                    if app.menu.open.is_some() {
+                        let h = app.menu.item_at(&font, x, y);
+                        if y < lay.menuh {
+                            if let Some(t) = app.menu.title_at(x) {
+                                if app.menu.open != Some(t) {
+                                    app.open_menu(t, false);
+                                    redraw = true;
+                                }
+                            }
+                        } else if h != app.menu.hover {
+                            app.menu.hover = h;
+                            redraw = true;
+                        }
+                        continue;
+                    }
+                    if app.dlg.is_some() || u16::from(m.state) & 0x100 == 0 {
+                        continue;
+                    }
                     let d = &mut app.docs[app.act];
                     if drag_sb {
                         let ah = fb.h - lay.tabh - lay.stath;
@@ -1233,37 +1694,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 _ => {}
             }
-            // Permintaan ke X dari aksi aplikasi.
-            for r in std::mem::take(&mut app.reqs) {
-                match r {
-                    Req::OwnClipboard => {
-                        conn.set_selection_owner(win, atoms.CLIPBOARD, last_time)?;
-                    }
-                    Req::OwnPrimary => {
-                        if app.docs[app.act].sel().is_some() {
-                            conn.set_selection_owner(win, AtomEnum::PRIMARY.into(), last_time)?;
-                            app.own_primary = true;
-                        }
-                    }
-                    Req::Paste(a) => {
-                        let sel = if a == 0 { atoms.CLIPBOARD } else { a };
-                        let internal = if sel == atoms.CLIPBOARD { app.clip.clone() } else if app.own_primary { app.docs[app.act].sel_text() } else { None };
-                        if let Some(t) = internal {
-                            app.paste_bytes(t);
-                            let lay = app.layout(&font, &fb);
-                            app.doc().ensure_visible(lay.rows, lay.cols);
-                        } else {
-                            let _ = conn.delete_property(win, atoms.RPAD_SEL);
-                            conn.convert_selection(win, sel, atoms.UTF8_STRING, atoms.RPAD_SEL, last_time)?;
-                            pending = Some((sel, atoms.UTF8_STRING));
-                        }
-                    }
-                }
-            }
+            handle_reqs!();
             if app.quit {
                 return Ok(());
             }
-            ev = conn.poll_for_event()?;
+            ev = match stash.take() {
+                Some(e) => Some(e),
+                None => conn.poll_for_event()?,
+            };
+        }
+        handle_reqs!();
+        if app.quit {
+            return Ok(());
+        }
+        if font.size != app.font_size {
+            font.resize(app.font_size);
+            redraw = true;
         }
         if redraw {
             let t0 = timing.then(std::time::Instant::now);

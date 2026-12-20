@@ -1,9 +1,12 @@
 # rpad — editor teks ringan untuk Raspberry Pi 1
 
 Editor teks GUI ala Mousepad/SciTE, ditulis dalam Rust. X11 murni (x11rb), render CPU, font monospace
-dibaca saat jalan (ab_glyph, glif diurai hanya saat dipakai). Tanpa GTK, tanpa GPU, biner statis ±700 KB.
+dibaca saat jalan (ab_glyph, glif diurai hanya saat dipakai). Tanpa GTK, tanpa GPU, biner statis ±0,8 MB.
 
 Fitur:
+- Bilah menu ala SciTE (Berkas, Sunting, Cari, Tampilan, Bahasa, Bantuan), bisa dengan mouse, F10, atau Alt+huruf
+- Dialog buka/simpan berkas di dalam jendela: daftar folder dan berkas, naik ke folder induk, klik ganda,
+  cari-sambil-ketik, konfirmasi sebelum menimpa; daftar berkas terakhir di menu Berkas
 - Buka/simpan (simpan aman lewat berkas sementara + rename, izin berkas dipertahankan), banyak tab
 - Buffer gap (gap buffer) + indeks baris: memori ≈ ukuran berkas + 4 byte per baris
 - Undo/redo (ketikan dikelompokkan per kata), cari bertahap, cari berikut/sebelumnya, ganti satu-satu atau semua
@@ -12,7 +15,9 @@ Fitur:
 - Pilih/salin/potong/tempel lewat papan klip X11 **CLIPBOARD** (kompatibel xterm, Mousepad, browser) dan **PRIMARY**
   (pilih dengan mouse, tempel dengan klik tengah); transfer besar (INCR) didukung dua arah
 - UTF-8 penuh (kursor bergerak per karakter, bukan per byte), berkas CRLF dipertahankan saat disimpan
-- Indentasi otomatis, Tab/Shift+Tab untuk indentasi blok, gulir dengan roda/bilah gulir, zoom font
+- Indentasi otomatis, Tab/Shift+Tab untuk indentasi blok, komentari baris (Ctrl+/), huruf besar/kecil,
+  sorot dan lompat ke pasangan kurung (Ctrl+E), tampilkan spasi/tab, gulir dengan roda/bilah gulir, zoom font
+- Pengaturan tampilan, ukuran font, dan berkas terakhir tersimpan di `~/.config/rpad/rpad.conf`
 - Layar 16 bpp (bawaan Pi 1) dan 24/32 bpp; hanya baris layar yang berubah yang dikirim ke server X
 
 ## Instalasi (Alpine atau Raspberry Pi OS di Pi 1)
@@ -38,23 +43,26 @@ Pengaturan lewat variabel lingkungan: `RPAD_FONT_SIZE` (bawaan 13), `RPAD_TAB` (
 
 ## Pintasan
 
+Daftar lengkap ada di menu **Bantuan → Pintasan keyboard** (F1). Yang utama:
+
 | Tombol | Aksi |
 |---|---|
-| Ctrl+N / Ctrl+O | Tab baru / buka berkas (ketik jalur, Tab melengkapi) |
-| Ctrl+S / Ctrl+Shift+S | Simpan / simpan sebagai |
+| F10, Alt+B/S/C/T/H/N | Buka menu Berkas/Sunting/Cari/Tampilan/Bahasa/Bantuan |
+| Ctrl+N / Ctrl+O | Tab baru / dialog buka berkas |
+| Ctrl+S / Ctrl+Shift+S | Simpan / dialog simpan sebagai |
 | Ctrl+W / Ctrl+Q | Tutup tab / keluar (ditanya bila belum disimpan) |
 | Ctrl+Tab, Ctrl+PgDn / Ctrl+Shift+Tab, Ctrl+PgUp, Alt+1..9 | Pindah tab (klik tengah pada tab = tutup) |
 | Ctrl+Z / Ctrl+Y, Ctrl+Shift+Z | Undo / redo |
 | Ctrl+X / Ctrl+C / Ctrl+V (juga Shift+Del, Ctrl+Ins, Shift+Ins) | Potong / salin / tempel. Tanpa seleksi: seluruh baris |
-| Ctrl+A | Pilih semua |
-| Ctrl+F | Cari (bertahap; huruf kecil semua = tidak peka huruf besar) |
-| Ctrl+G / Ctrl+Shift+G | Cari berikut / sebelumnya |
+| Ctrl+F, F3 / Shift+F3 | Cari bertahap, cari berikut / sebelumnya (huruf kecil semua = tidak peka huruf besar) |
 | Ctrl+H atau Ctrl+R | Ganti (Enter/y = ganti, n = lewati, a = ganti semua) |
-| Ctrl+L | Ke baris |
-| Ctrl+D / Ctrl+K | Gandakan baris / hapus baris |
+| Ctrl+G (atau Ctrl+L) / Ctrl+E | Ke baris / ke pasangan kurung |
+| Ctrl+D / Ctrl+K / Ctrl+/ | Gandakan baris / hapus baris / komentari baris |
+| Ctrl+Shift+U / Ctrl+U | Huruf besar / kecil |
 | Ctrl+= / Ctrl+- / Ctrl+0 | Perbesar / perkecil / ukuran font bawaan |
-| Ctrl+Kiri/Kanan, Ctrl+Backspace/Del | Lompat / hapus per kata |
-| Klik ganda / tiga kali | Pilih kata / baris |
+
+Di dialog berkas: panah memilih, Enter atau klik ganda membuka, Backspace (nama kosong) atau Alt+Atas naik ke folder
+induk, Tab melengkapi nama, Ctrl+H menampilkan berkas tersembunyi, Esc batal.
 
 ## Build dari sumber
 
@@ -72,9 +80,9 @@ Rilis dibuat oleh GitHub Actions: setiap push ke `main` memperbarui rilis `night
 
 **1. Sama-sama x86_64, native, Xvfb 16 bpp** (perbandingan paling adil yang bisa dilakukan di sini):
 
-| | rpad 0.1.0 | Mousepad 0.6.1 (GTK3, Ubuntu 24.04) |
+| | rpad 0.2.0 | Mousepad 0.6.1 (GTK3, Ubuntu 24.04) |
 |---|---|---|
-| RSS, berkas kecil (8 baris) | 4,7 MB | 92,7 MB |
+| RSS, berkas kecil (11 baris) | 4,7 MB | 92,7 MB |
 | Memori privat (Private_Dirty), berkas kecil | 1,9 MB | 25,2 MB |
 | RSS, berkas 4 MB / 102.680 baris | 9,4 MB | 143,2 MB |
 | Memori privat, berkas 4 MB | 6,8 MB | 76,6 MB |
@@ -86,8 +94,8 @@ yang sedang jalan; memori privatnya tetap ±13 kali rpad. Di ARM 32-bit angka ke
 
 | | rpad |
 |---|---|
-| Biner | 724 KB dari Actions, 695 KB build lokal (statis, musl, ARMv6) |
-| Berkas kecil | 12,1 MB (≈3 MB di atas lantai QEMU) |
+| Biner | ±0,8 MB (765 KB build lokal v0.2; statis, musl, ARMv6) |
+| Berkas kecil | 12,1 MB (≈3 MB di atas lantai QEMU); 14,2 MB setelah membuka dialog berkas dan menu |
 | Berkas 4 MB, setelah gulir + ketik + ganti 4.400 kata | 16,4 MB (≈7 MB di atas lantai) |
 
 RSS QEMU juga memuat cache terjemahan TCG, jadi angka ini batas atas. Mousepad ARM tidak diukur di emulator
@@ -99,5 +107,5 @@ RSS QEMU juga memuat cache terjemahan TCG, jadi angka ini batas atas. Mousepad A
   tetapi kunci mati (dead keys) dan IME CJK belum
 - Satu font monospace; karakter yang tidak ada di DejaVu Sans Mono (mis. CJK) tampil sebagai kotak.
   Karakter lebar ganda dianggap satu kolom
-- Tanpa bungkus baris (word wrap), tanpa regex, tanpa dialog berkas grafis (pakai jalur + Tab), tanpa cetak
+- Tanpa bungkus baris (word wrap), tanpa regex, tanpa lipat kode (folding), tanpa panel output/menjalankan perintah, tanpa cetak
 - Berkas bukan UTF-8 dibuka dengan byte rusak diganti U+FFFD (ada peringatan); menyimpannya mengubah byte itu
