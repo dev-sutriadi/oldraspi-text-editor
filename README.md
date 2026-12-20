@@ -9,7 +9,7 @@ Fitur:
   cari-sambil-ketik, konfirmasi sebelum menimpa; daftar berkas terakhir di menu Berkas
 - Buka/simpan (simpan aman lewat berkas sementara + rename, izin berkas dipertahankan), banyak tab
 - Buffer gap (gap buffer) + indeks baris: memori ≈ ukuran berkas + 4 byte per baris
-- Undo/redo (ketikan dikelompokkan per kata), cari bertahap, cari berikut/sebelumnya, ganti satu-satu atau semua
+- Undo/redo (ketikan dikelompokkan per kata), cari bertahap dengan smart-case, cari berikut/sebelumnya, ganti satu-satu atau semua\n- Navigasi langsung ke baris atau posisi baris:kolom melalui Ctrl+G; bilah status menampilkan jumlah byte dan baris pada seleksi
 - Nomor baris, sorot baris aktif, penyorotan sintaks sederhana: C/C++, Rust, Python, Shell, JavaScript/TypeScript/JSON,
   Go, Java/Kotlin, PHP, Lua, SQL, HTML/XML, CSS, berkas konfigurasi (juga deteksi shebang `#!`)
 - Pilih/salin/potong/tempel lewat papan klip X11 **CLIPBOARD** (kompatibel xterm, Mousepad, browser) dan **PRIMARY**
@@ -27,9 +27,9 @@ Biner statis ARMv6, tanpa dependensi pustaka. Butuh font monospace DejaVu.
 ```sh
 # Alpine:          apk add font-dejavu
 # Raspberry Pi OS: sudo apt install fonts-dejavu-core
-V=nightly   # atau tag rilis, mis. v0.1.0
+V=v0.3.0   # atau nightly untuk build pengembangan
 B=https://github.com/dev-sutriadi/oldraspi-text-editor/releases/download/$V
-curl -LO $B/rpad-armv6-musl -O $B/SHA256SUMS -O $B/rpad.desktop
+curl -fLO $B/rpad-armv6-musl\ncurl -fLO $B/SHA256SUMS\ncurl -fLO $B/rpad.desktop
 sha256sum -c SHA256SUMS
 sudo install -m755 rpad-armv6-musl /usr/local/bin/rpad
 sudo install -m644 rpad.desktop /usr/share/applications/rpad.desktop
@@ -56,7 +56,7 @@ Daftar lengkap ada di menu **Bantuan → Pintasan keyboard** (F1). Yang utama:
 | Ctrl+X / Ctrl+C / Ctrl+V (juga Shift+Del, Ctrl+Ins, Shift+Ins) | Potong / salin / tempel. Tanpa seleksi: seluruh baris |
 | Ctrl+F, F3 / Shift+F3 | Cari bertahap, cari berikut / sebelumnya (huruf kecil semua = tidak peka huruf besar) |
 | Ctrl+H atau Ctrl+R | Ganti (Enter/y = ganti, n = lewati, a = ganti semua) |
-| Ctrl+G (atau Ctrl+L) / Ctrl+E | Ke baris / ke pasangan kurung |
+| Ctrl+G (atau Ctrl+L) / Ctrl+E | Ke baris atau baris:kolom / ke pasangan kurung |
 | Ctrl+D / Ctrl+K / Ctrl+/ | Gandakan baris / hapus baris / komentari baris |
 | Ctrl+Shift+U / Ctrl+U | Huruf besar / kecil |
 | Ctrl+= / Ctrl+- / Ctrl+0 | Perbesar / perkecil / ukuran font bawaan |
@@ -80,7 +80,7 @@ Rilis dibuat oleh GitHub Actions: setiap push ke `main` memperbarui rilis `night
 
 **1. Sama-sama x86_64, native, Xvfb 16 bpp** (perbandingan paling adil yang bisa dilakukan di sini):
 
-| | rpad 0.2.0 | Mousepad 0.6.1 (GTK3, Ubuntu 24.04) |
+| | rpad 0.3.0 | Mousepad 0.6.1 (GTK3, Ubuntu 24.04) |
 |---|---|---|
 | RSS, berkas kecil (11 baris) | 4,7 MB | 92,7 MB |
 | Memori privat (Private_Dirty), berkas kecil | 1,9 MB | 25,2 MB |
