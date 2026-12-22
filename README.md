@@ -27,7 +27,7 @@ Biner statis ARMv6, tanpa dependensi pustaka. Butuh font DejaVu Sans dan DejaVu 
 ```sh
 # Alpine:          apk add font-dejavu
 # Raspberry Pi OS: sudo apt install fonts-dejavu-core
-V=v0.3.1   # atau nightly untuk build pengembangan
+V=v0.3.2   # atau nightly untuk build pengembangan
 B=https://github.com/dev-sutriadi/oldraspi-text-editor/releases/download/$V
 curl -fLO $B/rpad-armv6-musl\ncurl -fLO $B/SHA256SUMS\ncurl -fLO $B/rpad.desktop
 sha256sum -c SHA256SUMS
@@ -80,7 +80,7 @@ Rilis dibuat oleh GitHub Actions: setiap push ke `main` memperbarui rilis `night
 
 **1. Sama-sama x86_64, native, Xvfb 16 bpp** (perbandingan paling adil yang bisa dilakukan di sini):
 
-| | rpad 0.3.1 | Mousepad 0.6.1 (GTK3, Ubuntu 24.04) |
+| | rpad 0.3.2 | Mousepad 0.6.1 (GTK3, Ubuntu 24.04) |
 |---|---|---|
 | RSS, berkas kecil (11 baris) | 4,7 MB | 92,7 MB |
 | Memori privat (Private_Dirty), berkas kecil | 1,9 MB | 25,2 MB |
