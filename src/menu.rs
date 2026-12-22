@@ -93,7 +93,7 @@ impl Menu {
                 fb.rect(x, 1, tw, h - 2, 0x3070c0);
             }
             let c = if self.open == Some(i) { 0xffffff } else { 0x1e1e1e };
-            f.text_var(fb, x + 8, 3, t, c, text_w);
+            f.text_var(fb, x + 8, 3, t, c, text_w + 1);
             // Garis bawah huruf pintas (huruf pertama yang cocok).
             let k = TITLES[i].1;
             if let Some(p) = t.to_lowercase().chars().position(|ch| ch == k) {
@@ -135,7 +135,7 @@ impl Menu {
                 f.text_var(fb, x + 6, iy, if on { "✓" } else { " " }, c, check_w);
             }
             let label_x = x + 6 + check_w;
-            f.text_var(fb, label_x, iy, &it.label, c, lw);
+            f.text_var(fb, label_x, iy, &it.label, c, lw + 1);
             let kx = x + w - 8 - f.text_width(it.key);
             f.text_var(fb, kx, iy, it.key, if hov { 0xe0e8f8 } else { 0x707070 }, w);
         }
