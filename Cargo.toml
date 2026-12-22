@@ -1,6 +1,6 @@
 [package]
 name = "rpad"
-version = "0.3.1"
+version = "0.3.2"
 edition = "2021"
 description = "Editor teks ringan untuk Raspberry Pi 1 (X11, render CPU)"
 
