@@ -156,7 +156,7 @@ impl Font {
     /// Lebar teks berdasarkan metrik glyph font proporsional.
     pub fn text_width(&self, s: &str) -> i32 {
         let scaled = self.font.as_scaled(PxScale::from(self.size));
-        s.chars().map(|ch| scaled.h_advance(self.font.glyph_id(ch))).sum::<f32>().ceil() as i32
+        s.chars().map(|ch| scaled.h_advance(self.font.glyph_id(ch)).ceil() as i32).sum()
     }
     /// Teks proporsional satu baris, dipotong pada lebar maxw.
     pub fn text_var(&mut self, fb: &mut Fb, x: i32, y: i32, s: &str, c: u32, maxw: i32) -> i32 {
