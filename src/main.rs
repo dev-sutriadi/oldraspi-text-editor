@@ -1000,7 +1000,7 @@ impl App {
         }
     }
 
-    fn draw(&mut self, f: &mut Font, fb: &mut Fb, focused: bool) {
+    fn draw(&mut self, f: &mut Font, mf: &mut Font, fb: &mut Fb, focused: bool) {
         let lay = self.layout(f, fb);
         let (w, h) = (fb.w, fb.h);
         fb.px.fill(BG);
@@ -1174,12 +1174,12 @@ impl App {
             f.text(fb, 8, ty, &self.msg, FG, w - rw - 24);
         }
         // Menu dan dialog di atas segalanya.
-        self.menu.draw_bar(fb, f);
+        self.menu.draw_bar(fb, mf);
         fb.rect(0, mh - 1, w, 1, BORDER);
         if let Some(dl) = self.dlg.as_mut() {
             dl.draw(fb, f);
         }
-        self.menu.draw_drop(fb, f);
+        self.menu.draw_drop(fb, mf);
     }
 }
 
@@ -1331,6 +1331,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         app.font_size = default_font_size();
     }
     let mut font = Font::load(app.font_size);
+    let mut menu_font = Font::load_menu(app.font_size);
     for a in &args {
         app.open_path(Path::new(a));
     }
@@ -1723,11 +1724,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         if font.size != app.font_size {
             font.resize(app.font_size);
+            menu_font.resize(app.font_size);
             redraw = true;
         }
         if redraw {
             let t0 = timing.then(std::time::Instant::now);
-            app.draw(&mut font, &mut fb, focused);
+            app.draw(&mut font, &mut menu_font, &mut fb, focused);
             let d = &app.docs[app.act];
             let t = format!("{}{} - rpad", if d.modified() { "*" } else { "" }, d.path.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|| d.name()));
             if t != title {
