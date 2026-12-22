@@ -75,6 +75,26 @@ impl Font {
         eprintln!("rpad: font monospace tidak ditemukan (pasang font-dejavu, atau set RPAD_FONT=/jalur/font.ttf)");
         std::process::exit(1);
     }
+    pub fn load_menu(size: f32) -> Font {
+        let paths = [
+            "/usr/share/fonts/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/TTF/DejaVuSans.ttf",
+            "/usr/share/fonts/liberation/LiberationSans-Regular.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+        ];
+        for p in paths {
+            if let Ok(b) = std::fs::read(p) {
+                if let Ok(font) = FontVec::try_from_vec(b) {
+                    let mut f = Font { font, size, cw: 8, lh: 16, asc: 12.0, cache: HashMap::new() };
+                    f.resize(size);
+                    return f;
+                }
+            }
+        }
+        eprintln!("rpad: font proporsional DejaVu Sans tidak ditemukan (pasang font-dejavu)");
+        std::process::exit(1);
+    }
     pub fn resize(&mut self, size: f32) {
         self.size = size.clamp(7.0, 48.0);
         let s = self.font.as_scaled(PxScale::from(self.size));
@@ -133,7 +153,26 @@ impl Font {
             }
         }
     }
-    /// Teks satu baris (tanpa tab), dipotong pada lebar `maxw`. Mengembalikan lebar terpakai.
+    /// Lebar teks berdasarkan metrik glyph font proporsional.
+    pub fn text_width(&self, s: &str) -> i32 {
+        let scaled = self.font.as_scaled(PxScale::from(self.size));
+        s.chars().map(|ch| scaled.h_advance(self.font.glyph_id(ch))).sum::<f32>().ceil() as i32
+    }
+    /// Teks proporsional satu baris, dipotong pada lebar maxw.
+    pub fn text_var(&mut self, fb: &mut Fb, x: i32, y: i32, s: &str, c: u32, maxw: i32) -> i32 {
+        let mut pen = 0;
+        for ch in s.chars() {
+            let advance = {
+                let scaled = self.font.as_scaled(PxScale::from(self.size));
+                scaled.h_advance(self.font.glyph_id(ch)).ceil() as i32
+            }.max(1);
+            if pen + advance > maxw { break; }
+            self.draw(fb, x + pen, y, ch, c);
+            pen += advance;
+        }
+        pen
+    }
+    /// Teks satu baris (tanpa tab), dipotong pada lebar maxw. Mengembalikan lebar terpakai.
     pub fn text(&mut self, fb: &mut Fb, x: i32, y: i32, s: &str, c: u32, maxw: i32) -> i32 {
         let mut pen = 0;
         for ch in s.chars() {
