@@ -87,16 +87,21 @@ impl Menu {
         self.titles_x.clear();
         let mut x = 4;
         for (i, (t, _)) in TITLES.iter().enumerate() {
-            let tw = t.chars().count() as i32 * f.cw + 16;
+            let text_w = f.text_width(t);
+            let tw = text_w + 16;
             if self.open == Some(i) {
                 fb.rect(x, 1, tw, h - 2, 0x3070c0);
             }
             let c = if self.open == Some(i) { 0xffffff } else { 0x1e1e1e };
-            f.text(fb, x + 8, 3, t, c, tw);
+            f.text_var(fb, x + 8, 3, t, c, text_w);
             // Garis bawah huruf pintas (huruf pertama yang cocok).
             let k = TITLES[i].1;
             if let Some(p) = t.to_lowercase().chars().position(|ch| ch == k) {
-                fb.rect(x + 8 + p as i32 * f.cw, 3 + f.lh - 2, f.cw, 1, c);
+                let prefix: String = t.chars().take(p).collect();
+                let key: String = t.chars().nth(p).into_iter().collect();
+                let ux = x + 8 + f.text_width(&prefix);
+                let uw = f.text_width(&key).max(1);
+                fb.rect(ux, 3 + f.lh - 2, uw, 1, c);
             }
             self.titles_x.push((x, x + tw));
             x += tw;
@@ -104,9 +109,10 @@ impl Menu {
     }
     pub fn draw_drop(&mut self, fb: &mut Fb, f: &mut Font) {
         let Some(m) = self.open else { return };
-        let lw = self.items.iter().map(|i| i.label.chars().count()).max().unwrap_or(4) as i32;
-        let kw = self.items.iter().map(|i| i.key.chars().count()).max().unwrap_or(0) as i32;
-        let w = (lw + kw + 6) * f.cw + 16;
+        let lw = self.items.iter().map(|i| f.text_width(&i.label)).max().unwrap_or_else(|| f.text_width("Menu"));
+        let kw = self.items.iter().map(|i| f.text_width(i.key)).max().unwrap_or(0);
+        let check_w = f.text_width("✓").max(f.text_width(" ")) + 8;
+        let w = 12 + check_w + lw + if kw > 0 { kw + 18 } else { 8 };
         let h = self.items.len() as i32 * f.lh + 6;
         let x = self.titles_x[m].0.min(fb.w - w - 2).max(0);
         let y = Self::height(f);
@@ -126,11 +132,12 @@ impl Menu {
             }
             let c = if hov { 0xffffff } else { 0x1e1e1e };
             if let Some(on) = it.check {
-                f.text(fb, x + 6, iy, if on { "✓" } else { " " }, c, 2 * f.cw);
+                f.text_var(fb, x + 6, iy, if on { "✓" } else { " " }, c, check_w);
             }
-            f.text(fb, x + 6 + 2 * f.cw, iy, &it.label, c, (lw + 1) * f.cw);
-            let kx = x + w - 8 - it.key.chars().count() as i32 * f.cw;
-            f.text(fb, kx, iy, it.key, if hov { 0xe0e8f8 } else { 0x707070 }, w);
+            let label_x = x + 6 + check_w;
+            f.text_var(fb, label_x, iy, &it.label, c, lw);
+            let kx = x + w - 8 - f.text_width(it.key);
+            f.text_var(fb, kx, iy, it.key, if hov { 0xe0e8f8 } else { 0x707070 }, w);
         }
     }
 }
