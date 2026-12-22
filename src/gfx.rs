@@ -77,6 +77,8 @@ impl Font {
     }
     pub fn load_menu(size: f32) -> Font {
         let paths = [
+            // Alpine Linux font-dejavu package path.
+            "/usr/share/fonts/ttf-dejavu/DejaVuSans.ttf",
             "/usr/share/fonts/dejavu/DejaVuSans.ttf",
             "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
             "/usr/share/fonts/TTF/DejaVuSans.ttf",
@@ -154,18 +156,18 @@ impl Font {
         }
     }
     /// Lebar teks berdasarkan metrik glyph font proporsional.
-    pub fn text_width(&self, s: &str) -> i32 {
+    fn char_advance(&self, ch: char) -> i32 {
         let scaled = self.font.as_scaled(PxScale::from(self.size));
-        s.chars().map(|ch| scaled.h_advance(self.font.glyph_id(ch)).ceil() as i32).sum()
+        scaled.h_advance(self.font.glyph_id(ch)).ceil().max(1.0) as i32
+    }
+    pub fn text_width(&self, s: &str) -> i32 {
+        s.chars().map(|ch| self.char_advance(ch)).sum()
     }
     /// Teks proporsional satu baris, dipotong pada lebar maxw.
     pub fn text_var(&mut self, fb: &mut Fb, x: i32, y: i32, s: &str, c: u32, maxw: i32) -> i32 {
         let mut pen = 0;
         for ch in s.chars() {
-            let advance = {
-                let scaled = self.font.as_scaled(PxScale::from(self.size));
-                scaled.h_advance(self.font.glyph_id(ch)).ceil() as i32
-            }.max(1);
+            let advance = self.char_advance(ch);
             if pen + advance > maxw { break; }
             self.draw(fb, x + pen, y, ch, c);
             pen += advance;
