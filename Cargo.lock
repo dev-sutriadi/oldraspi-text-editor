@@ -67,7 +67,7 @@ dependencies = [
 
 [[package]]
 name = "rpad"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "ab_glyph",
  "x11rb",

@@ -1013,13 +1013,13 @@ impl App {
         let mut x = 0;
         for (i, d) in self.docs.iter().enumerate() {
             let name = format!("{}{}", if d.modified() { "*" } else { "" }, d.name());
-            let tw = (name.chars().count() as i32 * f.cw + 20).min(28 * f.cw);
+            let tw = (mf.text_width(&name) + 20).min(28 * f.cw);
             if i == self.act {
                 fb.rect(x, mh + 2, tw, lay.tabh - mh - 2, TABACT);
                 fb.rect(x, mh + 2, tw, 2, ACCENT);
             }
             fb.rect(x + tw, mh + 5, 1, lay.tabh - mh - 10, BORDER);
-            f.text(fb, x + 10, mh + 4 + (lay.tabh - mh - 4 - f.lh) / 2, &name, if i == self.act { FG } else { 0x505050 }, tw - 14);
+            mf.text_var(fb, x + 10, mh + 4 + (lay.tabh - mh - 4 - mf.lh) / 2, &name, if i == self.act { FG } else { 0x505050 }, tw - 14);
             self.tab_rects.push((x, x + tw));
             x += tw + 1;
         }
@@ -1143,8 +1143,8 @@ impl App {
             if d.crlf { "CRLF" } else { "LF" },
             selection
         );
-        let rw = right.chars().count() as i32 * f.cw;
-        f.text(fb, w - rw - 8, ty, &right, 0x404040, rw + 2);
+        let rw = mf.text_width(&right);
+        mf.text_var(fb, w - rw - 8, ty, &right, 0x404040, rw + 2);
         if let Some(p) = &self.prompt {
             let label = match p.kind {
                 PK::Find => "Cari: ",
@@ -1156,28 +1156,26 @@ impl App {
                 PK::AskQuit => "Ada berkas belum disimpan. y=simpan semua  n=keluar tanpa simpan  Esc=batal",
                 PK::AskReload => "Buang perubahan dan muat ulang dari disk? y=ya  n=tidak",
             };
-            let lw = f.text(fb, 8, ty, label, ACCENT, w - rw - 24);
+            let lw = mf.text_var(fb, 8, ty, label, ACCENT, w - rw - 24);
             let maxw = w - rw - 24 - lw;
             // Tampilkan ujung kanan teks bila terlalu panjang.
-            let n = p.text.chars().count();
-            let fit = (maxw / f.cw).max(2) as usize - 1;
-            let shown: String = p.text.chars().skip(n.saturating_sub(fit)).collect();
+            let shown = mf.tail_fit(&p.text, maxw - 4);
             let sx = 8 + lw;
             if p.fresh && !shown.is_empty() {
-                fb.rect(sx, ty, shown.chars().count() as i32 * f.cw, f.lh, SELBG);
+                fb.rect(sx, ty, mf.text_width(shown), mf.lh, SELBG);
             }
-            let used = f.text(fb, sx, ty, &shown, FG, maxw);
+            let used = mf.text_var(fb, sx, ty, shown, FG, maxw);
             if !matches!(p.kind, PK::ReplAsk | PK::AskClose(_) | PK::AskQuit | PK::AskReload) {
-                fb.rect(sx + used, ty, 2, f.lh, 0x000000);
+                fb.rect(sx + used, ty, 2, mf.lh, 0x000000);
             }
         } else {
-            f.text(fb, 8, ty, &self.msg, FG, w - rw - 24);
+            mf.text_var(fb, 8, ty, &self.msg, FG, w - rw - 24);
         }
         // Menu dan dialog di atas segalanya.
         self.menu.draw_bar(fb, mf);
         fb.rect(0, mh - 1, w, 1, BORDER);
         if let Some(dl) = self.dlg.as_mut() {
-            dl.draw(fb, f);
+            dl.draw(fb, mf);
         }
         self.menu.draw_drop(fb, mf);
     }
@@ -1451,7 +1449,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         continue;
                     }
                     if let Some(dl) = app.dlg.as_mut() {
-                        match dl.click(x, y, b.detail, b.time, font.lh) {
+                        match dl.click(x, y, b.detail, b.time, menu_font.lh) {
                             Res::None => {}
                             Res::Cancel => app.dlg = None,
                             Res::Accept(p) => app.dlg_accept(p),

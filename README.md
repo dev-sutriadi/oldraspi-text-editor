@@ -1,7 +1,8 @@
 # rpad — editor teks ringan untuk Raspberry Pi 1
 
-Editor teks GUI ala Mousepad/SciTE, ditulis dalam Rust. X11 murni (x11rb), render CPU, font monospace
-dibaca saat jalan (ab_glyph, glif diurai hanya saat dipakai). Tanpa GTK, tanpa GPU, biner statis ±0,8 MB.
+Editor teks GUI ala Mousepad/SciTE, ditulis dalam Rust. X11 murni (x11rb), render CPU, font dibaca saat
+jalan (ab_glyph, glif diurai hanya saat dipakai): area teks memakai DejaVu Sans Mono, sedangkan menu, tab,
+bilah status, kotak cari, dan dialog berkas memakai huruf proporsional DejaVu Sans. Tanpa GTK, tanpa GPU, biner statis ±0,8 MB.
 
 Fitur:
 - Bilah menu ala SciTE (Berkas, Sunting, Cari, Tampilan, Bahasa, Bantuan), bisa dengan mouse, F10, atau Alt+huruf
@@ -27,7 +28,7 @@ Biner statis ARMv6, tanpa dependensi pustaka. Butuh font DejaVu Sans dan DejaVu 
 ```sh
 # Alpine:          apk add font-dejavu
 # Raspberry Pi OS: sudo apt install fonts-dejavu-core
-V=v0.3.2   # atau nightly untuk build pengembangan
+V=v0.3.3   # atau nightly untuk build pengembangan
 B=https://github.com/dev-sutriadi/oldraspi-text-editor/releases/download/$V
 curl -fLO $B/rpad-armv6-musl\ncurl -fLO $B/SHA256SUMS\ncurl -fLO $B/rpad.desktop
 sha256sum -c SHA256SUMS
@@ -80,7 +81,7 @@ Rilis dibuat oleh GitHub Actions: setiap push ke `main` memperbarui rilis `night
 
 **1. Sama-sama x86_64, native, Xvfb 16 bpp** (perbandingan paling adil yang bisa dilakukan di sini):
 
-| | rpad 0.3.2 | Mousepad 0.6.1 (GTK3, Ubuntu 24.04) |
+| | rpad 0.3.3 | Mousepad 0.6.1 (GTK3, Ubuntu 24.04) |
 |---|---|---|
 | RSS, berkas kecil (11 baris) | 4,7 MB | 92,7 MB |
 | Memori privat (Private_Dirty), berkas kecil | 1,9 MB | 25,2 MB |

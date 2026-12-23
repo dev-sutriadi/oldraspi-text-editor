@@ -163,6 +163,20 @@ impl Font {
     pub fn text_width(&self, s: &str) -> i32 {
         s.chars().map(|ch| self.char_advance(ch)).sum()
     }
+    /// Akhiran terpanjang dari `s` yang muat dalam lebar `maxw`.
+    pub fn tail_fit<'a>(&self, s: &'a str, maxw: i32) -> &'a str {
+        let mut w = 0;
+        let mut start = s.len();
+        for (i, ch) in s.char_indices().rev() {
+            let cw = self.char_advance(ch);
+            if w + cw > maxw {
+                break;
+            }
+            w += cw;
+            start = i;
+        }
+        &s[start..]
+    }
     /// Teks proporsional satu baris, dipotong pada lebar maxw.
     pub fn text_var(&mut self, fb: &mut Fb, x: i32, y: i32, s: &str, c: u32, maxw: i32) -> i32 {
         let mut pen = 0;

@@ -310,17 +310,16 @@ impl FileDlg {
         fb.rect(x0, y0, w, h, PANEL);
         let th = lh + 8;
         fb.rect(x0, y0, w, th, ACCENT);
-        f.text(fb, x0 + 10, y0 + 4, if self.save { "Simpan sebagai" } else { "Buka berkas" }, 0xffffff, w - 20);
+        f.text_var(fb, x0 + 10, y0 + 4, if self.save { "Simpan sebagai" } else { "Buka berkas" }, 0xffffff, w - 20);
         // Baris jalur + tombol naik
         let py = y0 + th + 6;
         let bw = 8 * f.cw;
         self.up = (x0 + 8, py, bw, lh + 6);
         button(fb, f, self.up, "↑ Naik", false);
         let path = self.dir.to_string_lossy().into_owned();
-        let maxc = ((w - bw - 30) / f.cw).max(4) as usize;
-        let n = path.chars().count();
-        let shown: String = if n > maxc { format!("…{}", path.chars().skip(n - maxc + 1).collect::<String>()) } else { path };
-        f.text(fb, x0 + 16 + bw, py + 3, &shown, FG, w - bw - 30);
+        let avail = w - bw - 30;
+        let shown: String = if f.text_width(&path) > avail { format!("…{}", f.tail_fit(&path, avail - f.text_width("…"))) } else { path };
+        f.text_var(fb, x0 + 16 + bw, py + 3, &shown, FG, w - bw - 30);
         // Daftar
         let ly = py + lh + 14;
         let bottom = y0 + h - (lh + 6) * 2 - 26;
@@ -341,9 +340,9 @@ impl FileDlg {
             icon(fb, x0 + 12, y + (lh - 14) / 2, e.dir);
             let c = if sel { 0xffffff } else { FG };
             let sz = if e.dir { String::new() } else { human(e.size) };
-            let sw = sz.chars().count() as i32 * f.cw;
-            f.text(fb, x0 + 34, y, &e.name, c, w - 60 - sw);
-            f.text(fb, x0 + w - 14 - sw, y, &sz, if sel { 0xffffff } else { DIM }, sw + 2);
+            let sw = f.text_width(&sz);
+            f.text_var(fb, x0 + 34, y, &e.name, c, w - 60 - sw);
+            f.text_var(fb, x0 + w - 14 - sw, y, &sz, if sel { 0xffffff } else { DIM }, sw + 2);
         }
         if self.entries.len() > self.rows {
             let th = (self.list.3 as usize * self.rows / self.entries.len()).max(10) as i32;
@@ -353,15 +352,13 @@ impl FileDlg {
         // Nama berkas
         let ny = ly + self.list.3 + 10;
         let lab = "Nama: ";
-        let lw = f.text(fb, x0 + 10, ny + 3, lab, FG, w);
+        let lw = f.text_var(fb, x0 + 10, ny + 3, lab, FG, w);
         let fx = x0 + 10 + lw;
         let fw = w - 20 - lw;
         fb.rect(fx - 1, ny - 1, fw + 2, lh + 8, BORDER);
         fb.rect(fx, ny, fw, lh + 6, FIELD);
-        let maxc = ((fw - 10) / f.cw).max(2) as usize;
-        let n = self.name.chars().count();
-        let shown: String = self.name.chars().skip(n.saturating_sub(maxc)).collect();
-        let used = f.text(fb, fx + 4, ny + 3, &shown, FG, fw - 8);
+        let shown = f.tail_fit(&self.name, fw - 12).to_string();
+        let used = f.text_var(fb, fx + 4, ny + 3, &shown, FG, fw - 8);
         if !self.nav {
             fb.rect(fx + 4 + used, ny + 3, 2, lh, 0x000000);
         }
@@ -373,15 +370,15 @@ impl FileDlg {
         button(fb, f, self.cancel, "Batal", false);
         button(fb, f, self.ok, if self.save { "Simpan" } else { "Buka" }, true);
         let hint = if self.msg.is_empty() { "Enter=pilih  Backspace=naik  Tab=lengkapi  Ctrl+H=tersembunyi" } else { &self.msg };
-        f.text(fb, x0 + 10, by + 4, hint, if self.msg.is_empty() { DIM } else { 0xb02020 }, w - 2 * bw - 40);
+        f.text_var(fb, x0 + 10, by + 4, hint, if self.msg.is_empty() { DIM } else { 0xb02020 }, w - 2 * bw - 40);
     }
 }
 
 pub fn button(fb: &mut Fb, f: &mut Font, r: R, label: &str, primary: bool) {
     fb.rect(r.0 - 1, r.1 - 1, r.2 + 2, r.3 + 2, if primary { ACCENT } else { BORDER });
     fb.rect(r.0, r.1, r.2, r.3, if primary { 0xdce8f8 } else { 0xfafafa });
-    let tw = label.chars().count() as i32 * f.cw;
-    f.text(fb, r.0 + (r.2 - tw) / 2, r.1 + (r.3 - f.lh) / 2, label, FG, r.2);
+    let tw = f.text_width(label);
+    f.text_var(fb, r.0 + (r.2 - tw) / 2, r.1 + (r.3 - f.lh) / 2, label, FG, r.2);
 }
 
 fn icon(fb: &mut Fb, x: i32, y: i32, dir: bool) {
