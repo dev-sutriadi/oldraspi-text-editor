@@ -109,3 +109,7 @@ RSS QEMU juga memuat cache terjemahan TCG, jadi angka ini batas atas. Mousepad A
   Karakter lebar ganda dianggap satu kolom
 - Tanpa bungkus baris (word wrap), tanpa regex, tanpa lipat kode (folding), tanpa panel output/menjalankan perintah, tanpa cetak
 - Berkas bukan UTF-8 dibuka dengan byte rusak diganti U+FFFD (ada peringatan); menyimpannya mengubah byte itu
+
+## Project responsibilities
+
+See [PROJECT-RESPONSIBILITIES.md](PROJECT-RESPONSIBILITIES.md) for this repository's ownership, work boundaries, release requirements, and hand-off rules within the Raspi + Alpine + Rust App ecosystem.
