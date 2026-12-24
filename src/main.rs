@@ -9,8 +9,10 @@ mod single;
 mod syntax;
 
 use doc::{Doc, Kind};
-use filedlg::FileDlg;
-use ruztpi_dialog::Outcome;
+use filedlg::{FileDlg, MsgDlg};
+use ruztpi_dialog::{Answer, MessageBox, Outcome};
+use ruztpi_ui::draw::{Canvas, Fonts, Rect};
+use ruztpi_ui::{Tabs, TABS_H};
 use gfx::{Fb, Font, Out};
 use menu::{Cmd, Item, Menu};
 use std::path::{Path, PathBuf};
@@ -36,7 +38,6 @@ const DIM: u32 = 0x8a8a8a;
 const GUT: u32 = 0xeef2ea;
 const CURLINE: u32 = 0xf6f6ec;
 const SELBG: u32 = 0xc6e0bd;
-const TABACT: u32 = 0xffffff;
 const ACCENT: u32 = 0x296931;
 
 fn tok_color(t: Tok) -> u32 {
@@ -97,7 +98,10 @@ struct App {
     tabw: usize,
     spaces: bool,
     quit: bool,
-    tab_rects: Vec<(i32, i32)>,
+    tabs: Tabs,
+    ui_fonts: Fonts,
+    /// Kotak pertanyaan untuk `prompt` jenis Ask*.
+    msgbox: Option<MsgDlg>,
     line: Vec<u8>,
     toks: Vec<Tok>,
     dlg: Option<FileDlg>,
@@ -127,7 +131,7 @@ impl App {
     }
     fn layout(&self, f: &Font, fb: &Fb) -> Layout {
         let menuh = Menu::height(f);
-        let tabh = menuh + f.lh + 8;
+        let tabh = menuh + TABS_H;
         let stath = f.lh + 6;
         let n = self.docs[self.act].buf.line_count();
         let digits = (n.max(1) as f64).log10() as i32 + 1;
@@ -271,7 +275,29 @@ impl App {
     }
     fn ask(&mut self, kind: PK, text: String, fresh: bool) {
         let origin = self.docs[self.act].cur;
+        self.msgbox = match kind {
+            PK::AskClose(i) => Some(MessageBox::save_changes(&self.docs[i].name())),
+            PK::AskQuit => Some(MessageBox::ask("Simpan perubahan?", "Ada berkas belum disimpan. Simpan semua sebelum keluar?")),
+            PK::AskReload => Some(MessageBox::confirm("Muat ulang", "Buang perubahan dan muat ulang dari disk?")),
+            _ => None,
+        }
+        .map(MsgDlg::new);
+        if self.msgbox.is_some() {
+            // Pertanyaan selalu paling depan.
+            self.dlg = None;
+            self.menu.close();
+        }
         self.prompt = Some(Prompt { kind, text, fresh, origin });
+    }
+    fn asking(&self) -> bool {
+        matches!(self.prompt.as_ref().map(|p| p.kind), Some(PK::AskClose(_) | PK::AskQuit | PK::AskReload))
+    }
+    fn answer(&mut self, answer: Answer) {
+        match answer {
+            Answer::Yes | Answer::Ok => self.prompt_key(0, Some('y'), false),
+            Answer::No => self.prompt_key(0, Some('n'), false),
+            Answer::Cancel => self.prompt_key(0xff1b, None, false),
+        }
     }
     fn copy(&mut self, cut: bool) {
         let d = &mut self.docs[self.act];
@@ -812,6 +838,19 @@ impl App {
         if matches!(ks, 0xffe1..=0xffee | 0xfe03) {
             return; // tombol pengubah saja
         }
+        if self.asking() {
+            let reload = matches!(self.prompt.as_ref().map(|p| p.kind), Some(PK::AskReload));
+            let answer = match ks {
+                // Enter tidak boleh membuang perubahan.
+                0xff0d | 0xff8d if reload => None,
+                0x73 | 0x53 => Some(Answer::Yes),
+                _ => self.msgbox.as_ref().and_then(|m| m.key(ks)),
+            };
+            if let Some(a) = answer {
+                self.answer(a);
+            }
+            return;
+        }
         if let Some(dl) = self.dlg.as_mut() {
             match dl.key(ks, ctrl || alt) {
                 Outcome::Stay => {}
@@ -1009,22 +1048,16 @@ impl App {
         fb.px.fill(BG);
         let mh = lay.menuh;
         // Bilah tab
-        fb.rect(0, mh, w, lay.tabh - mh, BAR);
-        fb.rect(0, mh, w, 1, BORDER);
-        fb.rect(0, lay.tabh - 1, w, 1, BORDER);
-        self.tab_rects.clear();
-        let mut x = 0;
-        for (i, d) in self.docs.iter().enumerate() {
-            let name = format!("{}{}", if d.modified() { "*" } else { "" }, d.name());
-            let tw = (mf.text_width(&name) + 20).min(28 * f.cw);
-            if i == self.act {
-                fb.rect(x, mh + 2, tw, lay.tabh - mh - 2, TABACT);
-                fb.rect(x, mh + 2, tw, 2, ACCENT);
+        let labels: Vec<String> = self.docs.iter().map(|d| format!("{}{}", if d.modified() { "*" } else { "" }, d.name())).collect();
+        let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
+        let mut strip = Canvas::new(w, TABS_H);
+        self.tabs.draw(&mut strip, &mut self.ui_fonts, Rect::new(0, 0, w, TABS_H), &labels, self.act);
+        for (row, pixels) in strip.px.chunks_exact(strip.w as usize).enumerate() {
+            let line = mh + row as i32;
+            if line < h {
+                let start = (line * w) as usize;
+                fb.px[start..start + w as usize].copy_from_slice(&pixels[..w as usize]);
             }
-            fb.rect(x + tw, mh + 5, 1, lay.tabh - mh - 10, BORDER);
-            mf.text_var(fb, x + 10, mh + 4 + (lay.tabh - mh - 4 - mf.lh) / 2, &name, if i == self.act { FG } else { 0x505050 }, tw - 14);
-            self.tab_rects.push((x, x + tw));
-            x += tw + 1;
         }
         // Area teks
         let d = &mut self.docs[self.act];
@@ -1148,16 +1181,15 @@ impl App {
         );
         let rw = mf.text_width(&right);
         mf.text_var(fb, w - rw - 8, ty, &right, 0x404040, rw + 2);
-        if let Some(p) = &self.prompt {
+        let asking = self.asking();
+        if let Some(p) = self.prompt.as_ref().filter(|_| !asking) {
             let label = match p.kind {
                 PK::Find => "Cari: ",
                 PK::Repl1 => "Ganti, cari: ",
                 PK::Repl2 => "Ganti dengan: ",
                 PK::ReplAsk => "Ganti ini? Enter/y=ya  n=lewati  a=semua  Esc=selesai",
                 PK::Goto => "Ke baris atau baris:kolom: ",
-                PK::AskClose(_) => "Simpan perubahan? y=simpan  n=buang  Esc=batal",
-                PK::AskQuit => "Ada berkas belum disimpan. y=simpan semua  n=keluar tanpa simpan  Esc=batal",
-                PK::AskReload => "Buang perubahan dan muat ulang dari disk? y=ya  n=tidak",
+                PK::AskClose(_) | PK::AskQuit | PK::AskReload => "",
             };
             let lw = mf.text_var(fb, 8, ty, label, ACCENT, w - rw - 24);
             let maxw = w - rw - 24 - lw;
@@ -1168,7 +1200,7 @@ impl App {
                 fb.rect(sx, ty, mf.text_width(shown), mf.lh, SELBG);
             }
             let used = mf.text_var(fb, sx, ty, shown, FG, maxw);
-            if !matches!(p.kind, PK::ReplAsk | PK::AskClose(_) | PK::AskQuit | PK::AskReload) {
+            if p.kind != PK::ReplAsk {
                 fb.rect(sx + used, ty, 2, mf.lh, 0x000000);
             }
         } else {
@@ -1181,6 +1213,11 @@ impl App {
             dl.draw(fb, mf);
         }
         self.menu.draw_drop(fb, mf);
+        if asking {
+            if let Some(m) = self.msgbox.as_mut() {
+                m.draw(fb, mf);
+            }
+        }
     }
 }
 
@@ -1340,7 +1377,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut app = App {
         docs: vec![Doc::new(tabw)], act: 0, prompt: None, msg: String::new(), clip: None, own_primary: false,
         last_find: String::new(), last_repl: String::new(), reqs: vec![], tabw, spaces, quit: false,
-        tab_rects: vec![], line: vec![], toks: vec![], dlg: None, menu: Menu::new(), show_ln: true, show_ws: false,
+        tabs: Tabs::new(), ui_fonts: Fonts::load(), msgbox: None, line: vec![], toks: vec![], dlg: None, menu: Menu::new(), show_ln: true, show_ws: false,
         show_cur: true, show_hidden: false, recent: vec![], font_size: default_font_size(),
     };
     app.load_conf();
@@ -1456,6 +1493,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     let (x, y) = (b.event_x as i32, b.event_y as i32);
                     let shift = u16::from(b.state) & 1 != 0;
                     redraw = true;
+                    if app.asking() {
+                        if let (1, Some(m)) = (b.detail, app.msgbox.as_mut()) {
+                            m.press(x, y);
+                        }
+                        continue;
+                    }
                     if app.menu.open.is_some() {
                         if let Some(i) = app.menu.item_at(&font, x, y) {
                             let c = app.menu.items[i].cmd;
@@ -1487,7 +1530,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         continue;
                     }
                     if y < lay.tabh {
-                        if let Some(i) = app.tab_rects.iter().position(|&(a, z)| x >= a && x < z) {
+                        if let Some(i) = app.tabs.at(x, y - lay.menuh) {
                             match b.detail {
                                 1 => app.act = i,
                                 2 => app.close_tab(i, false),
@@ -1573,6 +1616,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         }
                     }
                     let (x, y) = (m.event_x as i32, m.event_y as i32);
+                    if app.asking() {
+                        continue;
+                    }
                     if app.menu.open.is_some() {
                         let h = app.menu.item_at(&font, x, y);
                         if y < lay.menuh {
@@ -1627,6 +1673,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Event::ButtonRelease(b) => {
                     last_time = b.time;
                     drag_sb = false;
+                    if app.asking() {
+                        if b.detail == 1 {
+                            let a = app.msgbox.as_mut().and_then(|m| m.release(b.event_x.into(), b.event_y.into()));
+                            if let Some(a) = a {
+                                app.answer(a);
+                            }
+                            redraw = true;
+                        }
+                        continue;
+                    }
                     if let (1, Some(dl)) = (b.detail, app.dlg.as_mut()) {
                         match dl.release(b.event_x.into(), b.event_y.into()) {
                             Outcome::Stay => {}
@@ -1761,7 +1817,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         // Berkas titipan ditunda selagi dialog, menu, atau pertanyaan ya/tidak terbuka,
         // supaya "Simpan" tidak berpindah ke berkas yang baru masuk.
-        let asking = matches!(app.prompt.as_ref().map(|p| p.kind), Some(PK::AskClose(_) | PK::AskQuit | PK::AskReload));
+        let asking = app.asking();
         if !incoming.is_empty() && app.dlg.is_none() && app.menu.open.is_none() && !asking {
             app.prompt = None;
             for f in std::mem::take(&mut incoming) {
