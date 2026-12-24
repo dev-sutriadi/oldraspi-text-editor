@@ -14,7 +14,8 @@ use ruztpi_dialog::{Answer, MessageBox, Outcome};
 use ruztpi_ui::draw::{Canvas, Fonts, Rect};
 use ruztpi_ui::{Tabs, TABS_H};
 use gfx::{Fb, Font, Out};
-use menu::{Cmd, Item, Menu};
+use menu::{Cmd, Item, Menu, TEXT};
+use ruztpi_text::fill;
 use std::path::{Path, PathBuf};
 use syntax::Tok;
 use x11rb::connection::Connection;
@@ -277,8 +278,8 @@ impl App {
         let origin = self.docs[self.act].cur;
         self.msgbox = match kind {
             PK::AskClose(i) => Some(MessageBox::save_changes(&self.docs[i].name())),
-            PK::AskQuit => Some(MessageBox::ask("Simpan perubahan?", "Ada berkas belum disimpan. Simpan semua sebelum keluar?")),
-            PK::AskReload => Some(MessageBox::confirm("Muat ulang", "Buang perubahan dan muat ulang dari disk?")),
+            PK::AskQuit => Some(MessageBox::ask(TEXT.t("dialog.save_changes_title"), TEXT.t("ask.quit"))),
+            PK::AskReload => Some(MessageBox::confirm(TEXT.t("file.reload"), TEXT.t("ask.reload"))),
             _ => None,
         }
         .map(MsgDlg::new);
@@ -567,15 +568,16 @@ impl App {
     /// Mengembalikan true bila tampilan berubah.
     fn menu_items(&self, m: usize) -> Vec<Item> {
         use Cmd::*;
+        let dots = |key| format!("{}…", TEXT.t(key));
         match m {
             0 => {
                 let mut v = vec![
-                    Item::new("Baru", "Ctrl+N", New),
-                    Item::new("Buka…", "Ctrl+O", Open),
-                    Item::new("Muat ulang", "", Reload),
-                    Item::new("Simpan", "Ctrl+S", Save),
-                    Item::new("Simpan sebagai…", "Ctrl+Shift+S", SaveAs),
-                    Item::new("Tutup", "Ctrl+W", Close),
+                    Item::new(TEXT.t("file.new"), "Ctrl+N", New),
+                    Item::new(&dots("file.open"), "Ctrl+O", Open),
+                    Item::new(TEXT.t("file.reload"), "", Reload),
+                    Item::new(TEXT.t("file.save"), "Ctrl+S", Save),
+                    Item::new(&dots("file.save_as"), "Ctrl+Shift+S", SaveAs),
+                    Item::new(TEXT.t("file.close"), "Ctrl+W", Close),
                 ];
                 if !self.recent.is_empty() {
                     v.push(Item::sep());
@@ -595,53 +597,53 @@ impl App {
                     }
                 }
                 v.push(Item::sep());
-                v.push(Item::new("Keluar", "Ctrl+Q", Quit));
+                v.push(Item::new(TEXT.t("file.quit"), "Ctrl+Q", Quit));
                 v
             }
             1 => vec![
-                Item::new("Batalkan", "Ctrl+Z", Undo),
-                Item::new("Ulangi", "Ctrl+Y", Redo),
+                Item::new(TEXT.t("edit.undo"), "Ctrl+Z", Undo),
+                Item::new(TEXT.t("edit.redo"), "Ctrl+Y", Redo),
                 Item::sep(),
-                Item::new("Potong", "Ctrl+X", Cut),
-                Item::new("Salin", "Ctrl+C", Copy),
-                Item::new("Tempel", "Ctrl+V", Paste),
-                Item::new("Hapus", "Del", Delete),
-                Item::new("Pilih semua", "Ctrl+A", SelectAll),
+                Item::new(TEXT.t("edit.cut"), "Ctrl+X", Cut),
+                Item::new(TEXT.t("edit.copy"), "Ctrl+C", Copy),
+                Item::new(TEXT.t("edit.paste"), "Ctrl+V", Paste),
+                Item::new(TEXT.t("edit.delete"), "Del", Delete),
+                Item::new(TEXT.t("edit.select_all"), "Ctrl+A", SelectAll),
                 Item::sep(),
-                Item::new("Gandakan baris", "Ctrl+D", DupLine),
-                Item::new("Hapus baris", "Ctrl+K", DelLine),
-                Item::new("Komentari baris", "Ctrl+/", Comment),
-                Item::new("Tambah indentasi", "Tab", Indent),
-                Item::new("Kurangi indentasi", "Shift+Tab", Unindent),
-                Item::new("Huruf besar", "Ctrl+Shift+U", Upper),
-                Item::new("Huruf kecil", "Ctrl+U", Lower),
+                Item::new(TEXT.t("line.duplicate"), "Ctrl+D", DupLine),
+                Item::new(TEXT.t("line.delete"), "Ctrl+K", DelLine),
+                Item::new(TEXT.t("line.comment"), "Ctrl+/", Comment),
+                Item::new(TEXT.t("line.indent"), "Tab", Indent),
+                Item::new(TEXT.t("line.unindent"), "Shift+Tab", Unindent),
+                Item::new(TEXT.t("text.upper"), "Ctrl+Shift+U", Upper),
+                Item::new(TEXT.t("text.lower"), "Ctrl+U", Lower),
             ],
             2 => vec![
-                Item::new("Cari…", "Ctrl+F", Find),
-                Item::new("Cari berikutnya", "F3", FindNext),
-                Item::new("Cari sebelumnya", "Shift+F3", FindPrev),
-                Item::new("Ganti…", "Ctrl+H", Replace),
+                Item::new(&dots("edit.find"), "Ctrl+F", Find),
+                Item::new(TEXT.t("edit.find_next"), "F3", FindNext),
+                Item::new(TEXT.t("edit.find_previous"), "Shift+F3", FindPrev),
+                Item::new(&dots("edit.replace"), "Ctrl+H", Replace),
                 Item::sep(),
-                Item::new("Ke baris…", "Ctrl+G", Goto),
-                Item::new("Ke pasangan kurung", "Ctrl+E", Brace),
+                Item::new(&dots("search.goto_line"), "Ctrl+G", Goto),
+                Item::new(TEXT.t("search.brace"), "Ctrl+E", Brace),
             ],
             3 => vec![
-                Item::check("Nomor baris", "", LineNo, self.show_ln),
-                Item::check("Spasi dan tab", "", Whitespace, self.show_ws),
-                Item::check("Sorot baris aktif", "", CurLine, self.show_cur),
+                Item::check(TEXT.t("view.line_numbers"), "", LineNo, self.show_ln),
+                Item::check(TEXT.t("view.whitespace"), "", Whitespace, self.show_ws),
+                Item::check(TEXT.t("view.current_line"), "", CurLine, self.show_cur),
                 Item::sep(),
-                Item::new("Perbesar", "Ctrl+=", ZoomIn),
-                Item::new("Perkecil", "Ctrl+-", ZoomOut),
-                Item::new("Ukuran normal", "Ctrl+0", ZoomReset),
+                Item::new(TEXT.t("view.zoom_in"), "Ctrl+=", ZoomIn),
+                Item::new(TEXT.t("view.zoom_out"), "Ctrl+-", ZoomOut),
+                Item::new(TEXT.t("view.actual_size"), "Ctrl+0", ZoomReset),
                 Item::sep(),
-                Item::new("Tab berikutnya", "Ctrl+Tab", NextTab),
-                Item::new("Tab sebelumnya", "Ctrl+Shift+Tab", PrevTab),
+                Item::new(TEXT.t("view.next_tab"), "Ctrl+Tab", NextTab),
+                Item::new(TEXT.t("view.previous_tab"), "Ctrl+Shift+Tab", PrevTab),
             ],
             4 => {
                 let cur = self.docs[self.act].lang.name;
                 syntax::all().enumerate().map(|(i, l)| Item::check(l.name, "", Lang(i), l.name == cur)).collect()
             }
-            _ => vec![Item::new("Pintasan keyboard", "F1", Help), Item::new("Tentang Ruztpi Text Editor", "", About)],
+            _ => vec![Item::new(TEXT.t("help.shortcuts"), "F1", Help), Item::new(&fill(TEXT.t("help.about"), &["Ruztpi Text Editor"]), "", About)],
         }
     }
     fn open_menu(&mut self, m: usize, kbd: bool) {
@@ -810,7 +812,7 @@ impl App {
 
     fn menu_key(&mut self, ks: u32, ch: Option<char>, rows: usize) {
         let Some(m) = self.menu.open else { return };
-        let n = menu::TITLES.len();
+        let n = menu::TITLE_COUNT;
         match ks {
             0xff1b | 0xffc7 => self.menu.close(),
             0xff52 => self.menu.step(-1),
@@ -869,7 +871,7 @@ impl App {
         }
         if alt && !ctrl {
             if let Some(c) = ch.map(|c| c.to_ascii_lowercase()) {
-                if let Some(i) = menu::TITLES.iter().position(|t| t.1 == c) {
+                if let Some(i) = menu::titles().position(|t| t.1 == c) {
                     self.prompt = None;
                     return self.open_menu(i, true);
                 }

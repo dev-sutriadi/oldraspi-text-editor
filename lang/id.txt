@@ -1,0 +1,18 @@
+# Teks khusus rpad. Istilah umum ada di ruztpi-text (oldraspi-common).
+file.close = Tutup
+line.duplicate = Gandakan baris
+line.delete = Hapus baris
+line.comment = Komentari baris
+line.indent = Tambah indentasi
+line.unindent = Kurangi indentasi
+text.upper = Huruf besar
+text.lower = Huruf kecil
+search.goto_line = Ke baris
+search.brace = Ke pasangan kurung
+view.line_numbers = Nomor baris
+view.whitespace = Spasi dan tab
+view.current_line = Sorot baris aktif
+view.next_tab = Tab berikutnya
+view.previous_tab = Tab sebelumnya
+ask.quit = Ada berkas belum disimpan. Simpan semua sebelum keluar?
+ask.reload = Buang perubahan dan muat ulang dari disk?
