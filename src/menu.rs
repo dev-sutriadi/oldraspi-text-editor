@@ -1,5 +1,6 @@
 //! Bilah menu ala SciTE: judul di atas, daftar turun saat diklik atau F10/Alt+huruf.
 use crate::gfx::{Fb, Font};
+use ruztpi_text::{plain, Catalog};
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Cmd {
@@ -32,8 +33,21 @@ impl Item {
     }
 }
 
-/// Judul menu dan huruf pintas Alt+huruf.
-pub const TITLES: &[(&str, char)] = &[("Berkas", 'b'), ("Sunting", 's'), ("Cari", 'c'), ("Tampilan", 't'), ("Bahasa", 'h'), ("Bantuan", 'n')];
+/// Kunci judul menu; teksnya di `ruztpi-text`, dengan `&` sebelum huruf pintas Alt.
+const TITLE_KEYS: [&str; 6] = ["menu.file", "menu.edit", "menu.search", "menu.view", "menu.language", "menu.help"];
+pub const TITLE_COUNT: usize = TITLE_KEYS.len();
+
+/// Teks khusus rpad di atas istilah bersama.
+pub static TEXT: Catalog = Catalog::new(&[("id", include_str!("../lang/id.txt")), ("en", include_str!("../lang/en.txt"))]);
+
+/// Judul menu dan huruf pintasnya.
+pub fn titles() -> impl Iterator<Item = (String, char)> {
+    TITLE_KEYS.iter().map(|&k| {
+        let title = TEXT.t(k);
+        let key = title.split_once('&').and_then(|(_, rest)| rest.chars().next()).unwrap_or(' ');
+        (plain(title), key.to_ascii_lowercase())
+    })
+}
 
 pub struct Menu {
     pub open: Option<usize>,
@@ -86,7 +100,8 @@ impl Menu {
         fb.rect(0, 0, fb.w, h, 0xf4f4f4);
         self.titles_x.clear();
         let mut x = 4;
-        for (i, (t, _)) in TITLES.iter().enumerate() {
+        for (i, (t, k)) in titles().enumerate() {
+            let t = t.as_str();
             let text_w = f.text_width(t);
             let tw = text_w + 16;
             if self.open == Some(i) {
@@ -95,7 +110,6 @@ impl Menu {
             let c = if self.open == Some(i) { 0xffffff } else { 0x1e1e1e };
             f.text_var(fb, x + 8, 3, t, c, text_w + 1);
             // Garis bawah huruf pintas (huruf pertama yang cocok).
-            let k = TITLES[i].1;
             if let Some(p) = t.to_lowercase().chars().position(|ch| ch == k) {
                 let prefix: String = t.chars().take(p).collect();
                 let key: String = t.chars().nth(p).into_iter().collect();

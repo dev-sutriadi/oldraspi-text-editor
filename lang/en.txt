@@ -1,0 +1,18 @@
+# rpad's own texts. Shared terms are in ruztpi-text (oldraspi-common).
+file.close = Close
+line.duplicate = Duplicate Line
+line.delete = Delete Line
+line.comment = Comment Line
+line.indent = Indent
+line.unindent = Unindent
+text.upper = Upper Case
+text.lower = Lower Case
+search.goto_line = Go to Line
+search.brace = Go to Matching Brace
+view.line_numbers = Line Numbers
+view.whitespace = Spaces and Tabs
+view.current_line = Highlight Current Line
+view.next_tab = Next Tab
+view.previous_tab = Previous Tab
+ask.quit = Some files are not saved. Save them all before leaving?
+ask.reload = Discard the changes and reload from disk?
