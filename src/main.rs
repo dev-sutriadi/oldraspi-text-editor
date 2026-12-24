@@ -5,6 +5,7 @@ mod filedlg;
 mod gfx;
 mod menu;
 mod ruztpi;
+mod single;
 mod syntax;
 
 use doc::{Doc, Kind};
@@ -1287,7 +1288,7 @@ fn ks_char(ks: u32) -> Option<char> {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "-h" || a == "--help") {
-        println!("rpad {} — editor teks ringan\nPakai: rpad [BERKAS...]\nVariabel: RPAD_FONT, RPAD_FONT_SIZE (13), RPAD_TAB (4), RPAD_SPACES=1", env!("CARGO_PKG_VERSION"));
+        println!("rpad {} — editor teks ringan\nPakai: rpad [-n] [BERKAS...]\nBerkas dibuka sebagai tab di jendela yang sudah ada; -n / --new-window memaksa jendela baru.\nVariabel: RPAD_FONT, RPAD_FONT_SIZE (13), RPAD_TAB (4), RPAD_SPACES=1", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
     if args.iter().any(|a| a == "-V" || a == "--version") {
@@ -1296,6 +1297,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let tabw = std::env::var("RPAD_TAB").ok().and_then(|s| s.parse().ok()).filter(|&n| (1..=16).contains(&n)).unwrap_or(4);
     let spaces = std::env::var("RPAD_SPACES").map(|v| v == "1").unwrap_or(false);
+    let mut new_window = false;
+    let mut files: Vec<PathBuf> = vec![];
+    let mut options = true;
+    for a in std::env::args_os().skip(1) {
+        match a.to_str() {
+            Some("-n" | "--new-window") if options => new_window = true,
+            Some("--") if options => options = false,
+            _ => files.push(a.into()),
+        }
+    }
 
     let (conn, sn) = x11rb::connect(None)?;
     let screen = conn.setup().roots[sn].clone();
@@ -1316,6 +1327,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     conn.change_property32(PropMode::REPLACE, win, atoms.WM_PROTOCOLS, AtomEnum::ATOM, &[atoms.WM_DELETE_WINDOW])?;
     let net_wm_icon = conn.intern_atom(false, b"_NET_WM_ICON")?.reply()?.atom;
     conn.change_property32(PropMode::REPLACE, win, net_wm_icon, AtomEnum::CARDINAL, &ruztpi::net_wm_icon())?;
+    let instance = single::Instance::new(&conn)?;
+    if instance.hand_off(&conn, win, if new_window { &[] } else { &files })? {
+        return Ok(());
+    }
     conn.map_window(win)?;
     conn.flush()?;
 
@@ -1333,12 +1348,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let mut font = Font::load(app.font_size);
     let mut menu_font = Font::load_menu(app.font_size);
-    for a in &args {
-        app.open_path(Path::new(a));
+    for f in &files {
+        app.open_path(f);
     }
-    if !args.is_empty() {
+    if !files.is_empty() {
         app.act = 0;
     }
+    let mut incoming: Vec<PathBuf> = vec![];
 
     let mut last_time = 0u32;
     let mut clicks: (u32, i32, i32, u8) = (0, 0, 0, 0);
@@ -1405,6 +1421,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 Event::FocusIn(_) | Event::FocusOut(_) => {
                     focused = matches!(e, Event::FocusIn(_));
+                    if focused {
+                        instance.claim(&conn, win)?;
+                    }
                     redraw = true;
                 }
                 Event::MappingNotify(_) => keys = Keys::load(&conn)?,
@@ -1657,6 +1676,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     conn.send_event(false, r.requestor, EventMask::NO_EVENT, ev)?;
                     conn.flush()?;
                 }
+                Event::PropertyNotify(p) if p.window == win && p.atom == instance.prop => {
+                    if p.state == Property::NEW_VALUE {
+                        incoming.extend(instance.take(&conn, win)?);
+                        single::raise(&conn, screen.root, win)?;
+                    }
+                }
                 Event::PropertyNotify(p) => {
                     if p.window == win && p.atom == atoms.RPAD_SEL && p.state == Property::NEW_VALUE {
                         if let Some(buf) = incr_in.as_mut() {
@@ -1718,6 +1743,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Some(e) => Some(e),
                 None => conn.poll_for_event()?,
             };
+        }
+        // Berkas titipan ditunda selagi dialog, menu, atau pertanyaan ya/tidak terbuka,
+        // supaya "Simpan" tidak berpindah ke berkas yang baru masuk.
+        let asking = matches!(app.prompt.as_ref().map(|p| p.kind), Some(PK::AskClose(_) | PK::AskQuit | PK::AskReload));
+        if !incoming.is_empty() && app.dlg.is_none() && app.menu.open.is_none() && !asking {
+            app.prompt = None;
+            for f in std::mem::take(&mut incoming) {
+                app.open_path(&f);
+            }
+            let lay = app.layout(&font, &fb);
+            app.doc().ensure_visible(lay.rows, lay.cols);
+            redraw = true;
         }
         handle_reqs!();
         if app.quit {

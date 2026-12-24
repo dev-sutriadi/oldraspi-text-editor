@@ -5,6 +5,8 @@ jalan (ab_glyph, glif diurai hanya saat dipakai): area teks memakai DejaVu Sans 
 bilah status, kotak cari, dan dialog berkas memakai huruf proporsional DejaVu Sans. Tanpa GTK, tanpa GPU, biner statis ±0,8 MB.
 
 Fitur:
+- Satu jendela: berkas yang dibuka lagi (mis. klik ganda di pengelola berkas) masuk sebagai tab baru dan jendelanya
+  diangkat ke depan; `rpad -n` memaksa jendela baru
 - Bilah menu ala SciTE (Berkas, Sunting, Cari, Tampilan, Bahasa, Bantuan), bisa dengan mouse, F10, atau Alt+huruf
 - Dialog buka/simpan berkas di dalam jendela: daftar folder dan berkas, naik ke folder induk, klik ganda,
   cari-sambil-ketik, konfirmasi sebelum menimpa; daftar berkas terakhir di menu Berkas
@@ -28,7 +30,7 @@ Biner statis ARMv6, tanpa dependensi pustaka. Butuh font DejaVu Sans dan DejaVu 
 ```sh
 # Alpine:          apk add font-dejavu
 # Raspberry Pi OS: sudo apt install fonts-dejavu-core
-V=v0.3.3   # atau nightly untuk build pengembangan
+V=v0.5.0   # atau nightly untuk build pengembangan
 B=https://github.com/dev-sutriadi/oldraspi-text-editor/releases/download/$V
 curl -fLO $B/rpad-armv6-musl\ncurl -fLO $B/SHA256SUMS\ncurl -fLO $B/rpad.desktop
 sha256sum -c SHA256SUMS
