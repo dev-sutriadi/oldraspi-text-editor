@@ -30,7 +30,7 @@ Biner statis ARMv6, tanpa dependensi pustaka. Butuh font DejaVu Sans dan DejaVu 
 ```sh
 # Alpine:          apk add font-dejavu
 # Raspberry Pi OS: sudo apt install fonts-dejavu-core
-V=v0.5.0   # atau nightly untuk build pengembangan
+V=v0.6.0   # atau nightly untuk build pengembangan
 B=https://github.com/dev-sutriadi/oldraspi-text-editor/releases/download/$V
 curl -fLO $B/rpad-armv6-musl\ncurl -fLO $B/SHA256SUMS\ncurl -fLO $B/rpad.desktop
 sha256sum -c SHA256SUMS
@@ -65,7 +65,8 @@ Daftar lengkap ada di menu **Bantuan → Pintasan keyboard** (F1). Yang utama:
 | Ctrl+= / Ctrl+- / Ctrl+0 | Perbesar / perkecil / ukuran font bawaan |
 
 Di dialog berkas: panah memilih, Enter atau klik ganda membuka, Backspace (nama kosong) atau Alt+Atas naik ke folder
-induk, Tab melengkapi nama, Ctrl+H menampilkan berkas tersembunyi, Esc batal.
+induk, Tab melengkapi nama, Ctrl+H menampilkan berkas tersembunyi, Esc batal. Menimpa berkas yang sudah ada selalu ditanya dulu.
+Dialog ini dari `ruztpi-dialog` (oldraspi-common), sama dengan aplikasi Ruztpi lain.
 
 ## Build dari sumber
 

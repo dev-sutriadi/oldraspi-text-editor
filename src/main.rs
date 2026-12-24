@@ -9,7 +9,8 @@ mod single;
 mod syntax;
 
 use doc::{Doc, Kind};
-use filedlg::{FileDlg, Res};
+use filedlg::FileDlg;
+use ruztpi_dialog::Outcome;
 use gfx::{Fb, Font, Out};
 use menu::{Cmd, Item, Menu};
 use std::path::{Path, PathBuf};
@@ -194,7 +195,7 @@ impl App {
         let d = &self.docs[self.act];
         let dir = d.path.as_ref().and_then(|p| p.parent().map(Path::to_path_buf)).or_else(|| std::env::current_dir().ok()).unwrap_or_else(|| "/".into());
         let name = if save { d.path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default() } else { String::new() };
-        let mut dl = FileDlg::new(save, dir, name, self.show_hidden);
+        let mut dl = FileDlg::new(save, dir, name, self.show_hidden, d.path.as_deref());
         dl.close_after = close_after;
         self.prompt = None;
         self.menu.close();
@@ -812,10 +813,10 @@ impl App {
             return; // tombol pengubah saja
         }
         if let Some(dl) = self.dlg.as_mut() {
-            match dl.key(ks, ch, ctrl, alt) {
-                Res::None => {}
-                Res::Cancel => self.dlg = None,
-                Res::Accept(p) => self.dlg_accept(p),
+            match dl.key(ks, ctrl || alt) {
+                Outcome::Stay => {}
+                Outcome::Cancel => self.dlg = None,
+                Outcome::Accept(p) => self.dlg_accept(p),
             }
             return;
         }
@@ -988,8 +989,8 @@ impl App {
     }
     fn dlg_accept(&mut self, p: PathBuf) {
         let Some(dl) = self.dlg.take() else { return };
-        if dl.hidden != self.show_hidden {
-            self.show_hidden = dl.hidden;
+        if dl.hidden() != self.show_hidden {
+            self.show_hidden = dl.hidden();
             self.save_conf();
         }
         if dl.save {
@@ -1471,10 +1472,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         continue;
                     }
                     if let Some(dl) = app.dlg.as_mut() {
-                        match dl.click(x, y, b.detail, b.time, menu_font.lh) {
-                            Res::None => {}
-                            Res::Cancel => app.dlg = None,
-                            Res::Accept(p) => app.dlg_accept(p),
+                        match dl.press(x, y, b.detail, b.time) {
+                            Outcome::Stay => {}
+                            Outcome::Cancel => app.dlg = None,
+                            Outcome::Accept(p) => app.dlg_accept(p),
                         }
                         continue;
                     }
@@ -1587,7 +1588,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         }
                         continue;
                     }
-                    if app.dlg.is_some() || u16::from(m.state) & 0x100 == 0 {
+                    if let Some(dl) = app.dlg.as_mut() {
+                        dl.motion(x, y);
+                        redraw = true;
+                        continue;
+                    }
+                    if u16::from(m.state) & 0x100 == 0 {
                         continue;
                     }
                     let d = &mut app.docs[app.act];
@@ -1621,6 +1627,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Event::ButtonRelease(b) => {
                     last_time = b.time;
                     drag_sb = false;
+                    if let (1, Some(dl)) = (b.detail, app.dlg.as_mut()) {
+                        match dl.release(b.event_x.into(), b.event_y.into()) {
+                            Outcome::Stay => {}
+                            Outcome::Cancel => app.dlg = None,
+                            Outcome::Accept(p) => app.dlg_accept(p),
+                        }
+                        redraw = true;
+                        continue;
+                    }
                     if b.detail == 1 && app.docs[app.act].sel().is_some() {
                         app.reqs.push(Req::OwnPrimary);
                     }
