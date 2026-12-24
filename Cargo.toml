@@ -1,10 +1,11 @@
 [package]
 name = "rpad"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2021"
 description = "Editor teks ringan untuk Raspberry Pi 1 (X11, render CPU)"
 
 [dependencies]
+ruztpi-dialog = { git = "https://github.com/dev-sutriadi/oldraspi-common", tag = "v0.1.0" }
 x11rb = { version = "0.13", default-features = false }
 ab_glyph = { version = "0.2", default-features = false, features = ["std"] }
 

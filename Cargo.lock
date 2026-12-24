@@ -57,6 +57,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
 
 [[package]]
+name = "memmap2"
+version = "0.9.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6b0ca1155a9ecc25aa12e8313a119f32edf0255fea2f44839c4ac0a12b2ac157"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "owned_ttf_parser"
 version = "0.25.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -67,9 +76,10 @@ dependencies = [
 
 [[package]]
 name = "rpad"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "ab_glyph",
+ "ruztpi-dialog",
  "x11rb",
 ]
 
@@ -85,6 +95,21 @@ dependencies = [
  "linux-raw-sys",
  "windows-sys",
 ]
+
+[[package]]
+name = "ruztpi-dialog"
+version = "0.1.0"
+source = "git+https://github.com/dev-sutriadi/oldraspi-common?tag=v0.1.0#9942a91800fd6ed5eff076db6e11bfd721289330"
+dependencies = [
+ "ab_glyph",
+ "memmap2",
+ "ruztpi-icons",
+]
+
+[[package]]
+name = "ruztpi-icons"
+version = "0.1.0"
+source = "git+https://github.com/dev-sutriadi/oldraspi-common?tag=v0.1.0#9942a91800fd6ed5eff076db6e11bfd721289330"
 
 [[package]]
 name = "ttf-parser"
