@@ -1,4 +1,4 @@
-# rpad — editor teks ringan untuk Raspberry Pi 1
+# Ruztpi Text Editor (`rpad`)
 
 Editor teks GUI ala Mousepad/SciTE, ditulis dalam Rust. X11 murni (x11rb), render CPU, font dibaca saat
 jalan (ab_glyph, glif diurai hanya saat dipakai): area teks memakai DejaVu Sans Mono, sedangkan menu, tab,

@@ -4,6 +4,7 @@ mod doc;
 mod filedlg;
 mod gfx;
 mod menu;
+mod ruztpi;
 mod syntax;
 
 use doc::{Doc, Kind};
@@ -27,14 +28,14 @@ x11rb::atom_manager! {
 
 const BG: u32 = 0xffffff;
 const FG: u32 = 0x1e1e1e;
-const BAR: u32 = 0xe6e6e6;
-const BORDER: u32 = 0xc4c4c4;
+const BAR: u32 = 0xced7c5;
+const BORDER: u32 = 0x9cac94;
 const DIM: u32 = 0x8a8a8a;
-const GUT: u32 = 0xf2f2f2;
+const GUT: u32 = 0xeef2ea;
 const CURLINE: u32 = 0xf6f6ec;
-const SELBG: u32 = 0xb4d0f4;
+const SELBG: u32 = 0xc6e0bd;
 const TABACT: u32 = 0xffffff;
-const ACCENT: u32 = 0x3070c0;
+const ACCENT: u32 = 0x296931;
 
 fn tok_color(t: Tok) -> u32 {
     match t {
@@ -612,7 +613,7 @@ impl App {
                 let cur = self.docs[self.act].lang.name;
                 syntax::all().enumerate().map(|(i, l)| Item::check(l.name, "", Lang(i), l.name == cur)).collect()
             }
-            _ => vec![Item::new("Pintasan keyboard", "F1", Help), Item::new("Tentang rpad", "", About)],
+            _ => vec![Item::new("Pintasan keyboard", "F1", Help), Item::new("Tentang Ruztpi Text Editor", "", About)],
         }
     }
     fn open_menu(&mut self, m: usize, kbd: bool) {
@@ -753,7 +754,7 @@ impl App {
                 self.act = self.docs.len() - 1;
             }
             About => {
-                self.msg = format!("rpad {} — editor teks ringan untuk Raspberry Pi 1 (Rust, X11, tanpa GTK)", env!("CARGO_PKG_VERSION"));
+                self.msg = format!("Ruztpi Text Editor {} — editor teks ringan untuk Raspberry Pi 1 (Rust, X11, tanpa GTK)", env!("CARGO_PKG_VERSION"));
             }
             Nop => {}
         }
@@ -1313,6 +1314,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     conn.create_gc(gc, win, &CreateGCAux::new())?;
     conn.change_property8(PropMode::REPLACE, win, AtomEnum::WM_CLASS, AtomEnum::STRING, b"rpad\0Rpad\0")?;
     conn.change_property32(PropMode::REPLACE, win, atoms.WM_PROTOCOLS, AtomEnum::ATOM, &[atoms.WM_DELETE_WINDOW])?;
+    let net_wm_icon = conn.intern_atom(false, b"_NET_WM_ICON")?.reply()?.atom;
+    conn.change_property32(PropMode::REPLACE, win, net_wm_icon, AtomEnum::CARDINAL, &ruztpi::net_wm_icon())?;
     conn.map_window(win)?;
     conn.flush()?;
 
@@ -1729,7 +1732,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let t0 = timing.then(std::time::Instant::now);
             app.draw(&mut font, &mut menu_font, &mut fb, focused);
             let d = &app.docs[app.act];
-            let t = format!("{}{} - rpad", if d.modified() { "*" } else { "" }, d.path.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|| d.name()));
+            let t = format!("{}{} - Ruztpi Text Editor", if d.modified() { "*" } else { "" }, d.path.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|| d.name()));
             if t != title {
                 conn.change_property8(PropMode::REPLACE, win, AtomEnum::WM_NAME, AtomEnum::STRING, t.as_bytes())?;
                 conn.change_property8(PropMode::REPLACE, win, atoms._NET_WM_NAME, atoms.UTF8_STRING, t.as_bytes())?;
