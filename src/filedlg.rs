@@ -5,10 +5,10 @@ use std::path::{Path, PathBuf};
 const FG: u32 = 0x1e1e1e;
 const DIM: u32 = 0x707070;
 const BORDER: u32 = 0x9a9a9a;
-const ACCENT: u32 = 0x3070c0;
-const SEL: u32 = 0x3070c0;
+const ACCENT: u32 = 0x296931;
+const SEL: u32 = 0x296931;
 const FIELD: u32 = 0xffffff;
-const PANEL: u32 = 0xf0f0f0;
+const PANEL: u32 = 0xced7c5;
 
 pub struct Entry {
     name: String,
@@ -376,16 +376,16 @@ impl FileDlg {
 
 pub fn button(fb: &mut Fb, f: &mut Font, r: R, label: &str, primary: bool) {
     fb.rect(r.0 - 1, r.1 - 1, r.2 + 2, r.3 + 2, if primary { ACCENT } else { BORDER });
-    fb.rect(r.0, r.1, r.2, r.3, if primary { 0xdce8f8 } else { 0xfafafa });
+    fb.rect(r.0, r.1, r.2, r.3, if primary { 0xdee7d6 } else { 0xfafafa });
     let tw = f.text_width(label);
     f.text_var(fb, r.0 + (r.2 - tw) / 2, r.1 + (r.3 - f.lh) / 2, label, FG, r.2);
 }
 
 fn icon(fb: &mut Fb, x: i32, y: i32, dir: bool) {
     if dir {
-        fb.rect(x, y, 7, 3, 0xd8a020);
-        fb.rect(x, y + 3, 16, 11, 0xf0c040);
-        fb.rect(x, y + 5, 16, 1, 0xd8a020);
+        fb.rect(x, y, 7, 3, 0x7b0a2c);
+        fb.rect(x, y + 3, 16, 11, 0xe04870);
+        fb.rect(x, y + 5, 16, 1, 0x7b0a2c);
     } else {
         fb.rect(x + 2, y, 11, 14, 0x808080);
         fb.rect(x + 3, y + 1, 9, 12, 0xffffff);
