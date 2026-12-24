@@ -30,7 +30,7 @@ Biner statis ARMv6, tanpa dependensi pustaka. Butuh font DejaVu Sans dan DejaVu 
 ```sh
 # Alpine:          apk add font-dejavu
 # Raspberry Pi OS: sudo apt install fonts-dejavu-core
-V=v0.6.0   # atau nightly untuk build pengembangan
+V=v0.7.0   # atau nightly untuk build pengembangan
 B=https://github.com/dev-sutriadi/oldraspi-text-editor/releases/download/$V
 curl -fLO $B/rpad-armv6-musl\ncurl -fLO $B/SHA256SUMS\ncurl -fLO $B/rpad.desktop
 sha256sum -c SHA256SUMS

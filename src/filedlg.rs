@@ -1,6 +1,7 @@
-//! Dialog buka/simpan bersama Ruztpi (`ruztpi-dialog`), digambar di tengah jendela editor.
+//! Dialog bersama Ruztpi (`ruztpi-dialog`) - buka/simpan dan pertanyaan - digambar di tengah
+//! jendela editor.
 use crate::gfx::{Fb, Font};
-use ruztpi_dialog::{FileDialog, Outcome, HEIGHT, WIDTH};
+use ruztpi_dialog::{Answer, FileDialog, MessageBox, Outcome, HEIGHT, WIDTH};
 use std::path::{Path, PathBuf};
 
 /// Tinggi bilah judul di atas dialog.
@@ -58,22 +59,58 @@ impl FileDlg {
     }
 
     pub fn draw(&mut self, fb: &mut Fb, f: &mut Font) {
-        let x = ((fb.w - WIDTH) / 2).max(0);
-        let y = ((fb.h - HEIGHT - TITLE) / 2).max(0);
-        self.at = (x, y + TITLE);
-        // Bayangan, bingkai, dan bilah judul
-        fb.rect(x + 4, y + 4, WIDTH, HEIGHT + TITLE, 0x73866b);
-        fb.rect(x - 1, y - 1, WIDTH + 2, HEIGHT + TITLE + 2, 0x000000);
-        fb.rect(x, y, WIDTH, TITLE, 0x296931);
-        f.text_var(fb, x + 8, y + (TITLE - f.lh) / 2, self.inner.title(), 0xffffff, WIDTH - 16);
-        for (row, pixels) in self.inner.render().chunks_exact(WIDTH as usize).enumerate() {
-            let line = y + TITLE + row as i32;
-            if line >= fb.h {
-                break;
-            }
-            let start = (line * fb.w + x) as usize;
-            let width = (fb.w - x).clamp(0, WIDTH) as usize;
-            fb.px[start..start + width].copy_from_slice(&pixels[..width]);
+        let title = self.inner.title().to_string();
+        self.at = frame(fb, f, &title, (WIDTH, HEIGHT), self.inner.render());
+    }
+}
+
+/// Bingkai, bayangan, dan bilah judul di tengah jendela. Mengembalikan pojok kiri atas isinya.
+fn frame(fb: &mut Fb, f: &mut Font, title: &str, (w, h): (i32, i32), pixels: &[u32]) -> (i32, i32) {
+    let x = ((fb.w - w) / 2).max(0);
+    let y = ((fb.h - h - TITLE) / 2).max(0);
+    fb.rect(x + 4, y + 4, w, h + TITLE, 0x73866b);
+    fb.rect(x - 1, y - 1, w + 2, h + TITLE + 2, 0x000000);
+    fb.rect(x, y, w, TITLE, 0x296931);
+    f.text_var(fb, x + 8, y + (TITLE - f.lh) / 2, title, 0xffffff, w - 16);
+    for (row, pixels) in pixels.chunks_exact(w as usize).enumerate() {
+        let line = y + TITLE + row as i32;
+        if line >= fb.h {
+            break;
         }
+        let start = (line * fb.w + x) as usize;
+        let width = (fb.w - x).clamp(0, w) as usize;
+        fb.px[start..start + width].copy_from_slice(&pixels[..width]);
+    }
+    (x, y + TITLE)
+}
+
+/// Pertanyaan modal dengan tombol.
+pub struct MsgDlg {
+    inner: MessageBox,
+    at: (i32, i32),
+}
+
+impl MsgDlg {
+    pub fn new(inner: MessageBox) -> MsgDlg {
+        MsgDlg { inner, at: (0, 0) }
+    }
+
+    pub fn key(&self, ks: u32) -> Option<Answer> {
+        self.inner.key(ks)
+    }
+
+    pub fn press(&mut self, x: i32, y: i32) {
+        self.inner.press(x - self.at.0, y - self.at.1);
+    }
+
+    pub fn release(&mut self, x: i32, y: i32) -> Option<Answer> {
+        self.inner.release(x - self.at.0, y - self.at.1)
+    }
+
+    pub fn draw(&mut self, fb: &mut Fb, f: &mut Font) {
+        let size = self.inner.size();
+        // Judul disalin dulu karena render meminjam kotaknya.
+        let title = self.inner.title().to_string();
+        self.at = frame(fb, f, &title, size, self.inner.render());
     }
 }
