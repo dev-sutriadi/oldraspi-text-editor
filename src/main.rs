@@ -854,7 +854,7 @@ impl App {
             return;
         }
         if let Some(dl) = self.dlg.as_mut() {
-            match dl.key(ks, ctrl || alt) {
+            match dl.key(ks, ctrl || alt, shift) {
                 Outcome::Stay => {}
                 Outcome::Cancel => self.dlg = None,
                 Outcome::Accept(p) => self.dlg_accept(p),
