@@ -33,8 +33,8 @@ impl FileDlg {
         self.inner.hidden_shown()
     }
 
-    pub fn key(&mut self, ks: u32, ctrl: bool) -> Outcome {
-        self.inner.key(ks, ctrl)
+    pub fn key(&mut self, ks: u32, ctrl: bool, shift: bool) -> Outcome {
+        self.inner.key_with(ks, ctrl, shift)
     }
 
     pub fn press(&mut self, x: i32, y: i32, button: u8, time: u32) -> Outcome {
