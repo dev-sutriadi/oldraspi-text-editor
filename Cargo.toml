@@ -1,14 +1,14 @@
 [package]
 name = "rpad"
-version = "0.10.0"
+version = "0.11.0"
 edition = "2021"
 description = "Editor teks ringan untuk Raspberry Pi 1 (X11, render CPU)"
 
 [dependencies]
-ruztpi-bidi = { git = "https://github.com/dev-sutriadi/oldraspi-common", rev = "6659283c2dce28de089b8aafb73e18afedbb70f4" }
-ruztpi-dialog = { git = "https://github.com/dev-sutriadi/oldraspi-common", rev = "6659283c2dce28de089b8aafb73e18afedbb70f4" }
-ruztpi-text = { git = "https://github.com/dev-sutriadi/oldraspi-common", rev = "6659283c2dce28de089b8aafb73e18afedbb70f4" }
-ruztpi-ui = { git = "https://github.com/dev-sutriadi/oldraspi-common", rev = "6659283c2dce28de089b8aafb73e18afedbb70f4" }
+ruztpi-bidi = { git = "https://github.com/dev-sutriadi/oldraspi-common", rev = "d0d90a7954cc5b1a009fb2c1098beb162682154d" }
+ruztpi-dialog = { git = "https://github.com/dev-sutriadi/oldraspi-common", rev = "d0d90a7954cc5b1a009fb2c1098beb162682154d" }
+ruztpi-text = { git = "https://github.com/dev-sutriadi/oldraspi-common", rev = "d0d90a7954cc5b1a009fb2c1098beb162682154d" }
+ruztpi-ui = { git = "https://github.com/dev-sutriadi/oldraspi-common", rev = "d0d90a7954cc5b1a009fb2c1098beb162682154d" }
 x11rb = { version = "0.13", default-features = false, features = ["xkb"] }
 ab_glyph = { version = "0.2", default-features = false, features = ["std"] }
 
