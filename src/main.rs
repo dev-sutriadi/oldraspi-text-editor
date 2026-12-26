@@ -4,6 +4,7 @@ mod doc;
 mod filedlg;
 mod gfx;
 mod menu;
+mod rtl;
 mod ruztpi;
 mod single;
 mod syntax;
@@ -837,7 +838,7 @@ impl App {
     }
 
     fn key(&mut self, ks: u32, ch: Option<char>, shift: bool, ctrl: bool, alt: bool, rows: usize) {
-        if matches!(ks, 0xffe1..=0xffee | 0xfe03) {
+        if matches!(ks, 0xffe1..=0xffee | 0xfe01..=0xfe0f) {
             return; // tombol pengubah saja
         }
         if self.asking() {
@@ -981,7 +982,14 @@ impl App {
         }
         let unit = self.indent_unit();
         let d = &mut self.docs[self.act];
+        // In a right-to-left line the left arrow goes forward in the text.
+        let line = d.buf.line_of(d.cur);
+        let mut text = Vec::new();
+        d.buf.slice_into(d.buf.line_start(line), d.buf.line_end(line), &mut text);
+        let flip = rtl::runs_right_to_left(&text);
         match ks {
+            0xff51 if flip => d.right(shift, false),
+            0xff53 if flip => d.left(shift, false),
             0xff51 => d.left(shift, false),
             0xff53 => d.right(shift, false),
             0xff52 => d.vert(-1, shift),
@@ -1099,6 +1107,20 @@ impl App {
                     fb.rect(sx, y, f.cw / 2, f.lh, SELBG);
                 }
             }
+            if rtl::applies(&self.line) {
+                let cursor = (l == cur_line).then(|| d.cur - ls);
+                let line = rtl::Line::new(&self.line, mf, tx, w - SB, cursor);
+                let toks = &self.toks;
+                line.draw(
+                    fb,
+                    mf,
+                    y,
+                    f.lh,
+                    |i| tok_color(toks[i]),
+                    |i| sel.filter(|&(a, b)| ls + i >= a && ls + i < b).map(|_| SELBG),
+                );
+                continue;
+            }
             let mut col = 0usize;
             let mut i = 0;
             let s = &self.line;
@@ -1145,9 +1167,12 @@ impl App {
         let cl = d.buf.line_of(d.cur);
         if cl >= top && cl < top + lay.rows {
             let c = d.col_of(d.cur) as i32 - d.left as i32;
-            if c >= 0 {
+            let ls = d.buf.line_start(cl);
+            d.buf.slice_into(ls, d.buf.line_end(cl), &mut self.line);
+            let arabic = rtl::applies(&self.line).then(|| rtl::Line::new(&self.line, mf, tx, w - SB, Some(d.cur - ls)).cursor_x(d.cur - ls));
+            if c >= 0 || arabic.is_some() {
                 let y = lay.tabh + (cl - top) as i32 * f.lh;
-                let cx = tx + c * f.cw;
+                let cx = arabic.unwrap_or(tx + c * f.cw);
                 if focused {
                     fb.rect(cx, y, 2, f.lh, 0x000000);
                 } else {
@@ -1291,7 +1316,15 @@ impl Keys {
         if num && (0xff80..=0xffbd).contains(&k1) {
             return if shift { self.get(code, 0) } else { k1 };
         }
-        let base = if l3 && self.get(code, 4) != 0 { 4 } else { 0 };
+        // The second layout sits in columns 2 and 3. Shortcuts keep the letters of the first.
+        let second = ruztpi_bidi::keys::group(st) > 0 && st & 0x0c == 0 && self.get(code, 2) != 0;
+        let base = if second {
+            2
+        } else if l3 && self.get(code, 4) != 0 {
+            4
+        } else {
+            0
+        };
         let lo = self.get(code, base);
         let hi = self.get(code, base + 1);
         let mut ks = if shift && hi != 0 { hi } else { lo };
@@ -1307,6 +1340,16 @@ fn upper(ks: u32) -> u32 {
         0xe0..=0xfe if ks != 0xf7 => ks - 32,
         _ => ks,
     }
+}
+/// The byte of line `l` that the pointer is on.
+fn point(d: &doc::Doc, l: usize, col: usize, font: &Font, x: i32, left: i32, right: i32) -> usize {
+    let (start, mut line) = (d.buf.line_start(l), Vec::new());
+    d.buf.slice_into(start, d.buf.line_end(l), &mut line);
+    if !rtl::applies(&line) {
+        return d.pos_at(l, col);
+    }
+    let cursor = (d.buf.line_of(d.cur) == l).then(|| d.cur - start);
+    start + rtl::Line::new(&line, font, left, right, cursor).hit(x)
 }
 fn ks_char(ks: u32) -> Option<char> {
     match ks {
@@ -1349,6 +1392,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let (conn, sn) = x11rb::connect(None)?;
+
+    // Without this the server leaves the number of the keyboard layout out of key events.
+
+    let _ = x11rb::protocol::xkb::ConnectionExt::xkb_use_extension(&conn, 1, 0)?.reply();
     let screen = conn.setup().roots[sn].clone();
     let atoms = Atoms::new(&conn)?.reply()?;
     let depth = screen.root_depth;
@@ -1476,8 +1523,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     let st = u16::from(k.state);
                     let ks = keys.keysym(k.detail, st);
                     let (shift, ctrl, alt) = (st & 1 != 0, st & 4 != 0, st & 8 != 0);
-                    let ch = ks_char(ks);
-                    app.key(ks, ch, shift, ctrl, alt, lay.rows);
+                    // Arabic, Cyrillic and Greek keys; a lam-alef key types two letters.
+                    match ruztpi_bidi::keys::text(ks) {
+                        Some(typed) => typed.chars().for_each(|c| app.key(ks, Some(c), shift, ctrl, alt, lay.rows)),
+                        None => app.key(ks, ks_char(ks), shift, ctrl, alt, lay.rows),
+                    }
                     if app.prompt.is_none() {
                         let lay = app.layout(&font, &fb);
                         let d = app.doc();
@@ -1570,7 +1620,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             }
                             let l = d.top + ((y - lay.tabh).max(0) / font.lh) as usize;
                             let col = d.left as i32 + (x - lay.gutter - PAD + font.cw / 2).max(0) / font.cw;
-                            let p = if l >= d.buf.line_count() { d.buf.len() } else { d.pos_at(l, col as usize) };
+                            let p = if l >= d.buf.line_count() { d.buf.len() } else { point(d, l, col as usize, &menu_font, x, lay.gutter + PAD, fb.w - SB) };
                             match b.detail {
                                 1 => {
                                     let n = if b.time.wrapping_sub(clicks.0) < 400 && (x - clicks.1).abs() < 4 && (y - clicks.2).abs() < 4 { clicks.3 % 3 + 1 } else { 1 };
@@ -1665,7 +1715,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         d.left -= 1;
                     }
                     let col = d.left as i32 + (x - lay.gutter - PAD + font.cw / 2).max(0) / font.cw;
-                    let p = if l >= d.buf.line_count() { d.buf.len() } else { d.pos_at(l, col as usize) };
+                    let p = if l >= d.buf.line_count() { d.buf.len() } else { point(d, l, col as usize, &menu_font, x, lay.gutter + PAD, fb.w - SB) };
                     if d.anchor.is_none() {
                         d.anchor = Some(d.cur);
                     }

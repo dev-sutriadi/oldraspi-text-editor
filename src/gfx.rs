@@ -156,6 +156,15 @@ impl Font {
         }
     }
     /// Lebar teks berdasarkan metrik glyph font proporsional.
+    /// Draw a mark centred over the letter that starts at `x` and is `w` wide.
+    pub fn draw_over(&mut self, fb: &mut Fb, x: i32, w: i32, y: i32, ch: char, c: u32) {
+        let g = self.glyph(ch);
+        let (gx, gw) = (g.x, g.w);
+        self.draw(fb, x + (w - gw) / 2 - gx, y, ch, c);
+    }
+    pub fn advance(&self, ch: char) -> i32 {
+        self.char_advance(ch)
+    }
     fn char_advance(&self, ch: char) -> i32 {
         let scaled = self.font.as_scaled(PxScale::from(self.size));
         scaled.h_advance(self.font.glyph_id(ch)).ceil().max(1.0) as i32
