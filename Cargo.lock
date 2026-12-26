@@ -76,7 +76,7 @@ dependencies = [
 
 [[package]]
 name = "rpad"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "ab_glyph",
  "ruztpi-bidi",
@@ -102,16 +102,17 @@ dependencies = [
 [[package]]
 name = "ruztpi-bidi"
 version = "0.11.0"
-source = "git+https://github.com/dev-sutriadi/oldraspi-common?rev=6659283c2dce28de089b8aafb73e18afedbb70f4#6659283c2dce28de089b8aafb73e18afedbb70f4"
+source = "git+https://github.com/dev-sutriadi/oldraspi-common?rev=d0d90a7954cc5b1a009fb2c1098beb162682154d#d0d90a7954cc5b1a009fb2c1098beb162682154d"
 dependencies = [
  "unicode-bidi",
 ]
 
 [[package]]
 name = "ruztpi-dialog"
-version = "0.10.0"
-source = "git+https://github.com/dev-sutriadi/oldraspi-common?rev=6659283c2dce28de089b8aafb73e18afedbb70f4#6659283c2dce28de089b8aafb73e18afedbb70f4"
+version = "0.11.0"
+source = "git+https://github.com/dev-sutriadi/oldraspi-common?rev=d0d90a7954cc5b1a009fb2c1098beb162682154d#d0d90a7954cc5b1a009fb2c1098beb162682154d"
 dependencies = [
+ "ruztpi-bidi",
  "ruztpi-field",
  "ruztpi-icons",
  "ruztpi-text",
@@ -120,26 +121,27 @@ dependencies = [
 
 [[package]]
 name = "ruztpi-field"
-version = "0.10.0"
-source = "git+https://github.com/dev-sutriadi/oldraspi-common?rev=6659283c2dce28de089b8aafb73e18afedbb70f4#6659283c2dce28de089b8aafb73e18afedbb70f4"
+version = "0.11.0"
+source = "git+https://github.com/dev-sutriadi/oldraspi-common?rev=d0d90a7954cc5b1a009fb2c1098beb162682154d#d0d90a7954cc5b1a009fb2c1098beb162682154d"
 dependencies = [
+ "ruztpi-bidi",
  "x11rb",
 ]
 
 [[package]]
 name = "ruztpi-icons"
 version = "0.8.0"
-source = "git+https://github.com/dev-sutriadi/oldraspi-common?rev=6659283c2dce28de089b8aafb73e18afedbb70f4#6659283c2dce28de089b8aafb73e18afedbb70f4"
+source = "git+https://github.com/dev-sutriadi/oldraspi-common?rev=d0d90a7954cc5b1a009fb2c1098beb162682154d#d0d90a7954cc5b1a009fb2c1098beb162682154d"
 
 [[package]]
 name = "ruztpi-text"
 version = "0.8.0"
-source = "git+https://github.com/dev-sutriadi/oldraspi-common?rev=6659283c2dce28de089b8aafb73e18afedbb70f4#6659283c2dce28de089b8aafb73e18afedbb70f4"
+source = "git+https://github.com/dev-sutriadi/oldraspi-common?rev=d0d90a7954cc5b1a009fb2c1098beb162682154d#d0d90a7954cc5b1a009fb2c1098beb162682154d"
 
 [[package]]
 name = "ruztpi-ui"
 version = "0.11.0"
-source = "git+https://github.com/dev-sutriadi/oldraspi-common?rev=6659283c2dce28de089b8aafb73e18afedbb70f4#6659283c2dce28de089b8aafb73e18afedbb70f4"
+source = "git+https://github.com/dev-sutriadi/oldraspi-common?rev=d0d90a7954cc5b1a009fb2c1098beb162682154d#d0d90a7954cc5b1a009fb2c1098beb162682154d"
 dependencies = [
  "ab_glyph",
  "memmap2",
