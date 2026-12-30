@@ -9,7 +9,7 @@ mod ruztpi;
 mod single;
 mod syntax;
 
-use doc::{Doc, Kind};
+use doc::{Doc, Finder, Kind, Opts};
 use filedlg::{FileDlg, MsgDlg};
 use ruztpi_dialog::{Answer, MessageBox, Outcome};
 use ruztpi_ui::draw::{Canvas, Fonts, Rect};
@@ -41,6 +41,7 @@ const GUT: u32 = 0xeef2ea;
 const CURLINE: u32 = 0xf6f6ec;
 const SELBG: u32 = 0xc6e0bd;
 const ACCENT: u32 = 0x296931;
+const MARK: u32 = 0x8ec3e8;
 
 fn tok_color(t: Tok) -> u32 {
     match t {
@@ -63,6 +64,7 @@ enum PK {
     Goto,
     AskClose(usize),
     AskQuit,
+    AskCloseAll,
     AskReload,
 }
 
@@ -111,6 +113,8 @@ struct App {
     show_ln: bool,
     show_ws: bool,
     show_cur: bool,
+    wrap: bool,
+    opts: Opts,
     show_hidden: bool,
     recent: Vec<PathBuf>,
     font_size: f32,
@@ -146,6 +150,22 @@ impl App {
         if self.spaces { vec![b' '; self.tabw] } else { vec![b'\t'] }
     }
 
+    /// Samakan lebar bungkus dokumen aktif dengan jendela.
+    fn sync_view(&mut self, f: &Font, fb: &Fb) -> Layout {
+        let lay = self.layout(f, fb);
+        let wrap = if self.wrap { lay.cols.max(2) } else { 0 };
+        let d = self.doc();
+        if d.wrap != wrap {
+            d.wrap = wrap;
+            d.clamp_top(lay.rows);
+        }
+        lay
+    }
+    /// Gulir agar kursor terlihat.
+    fn reveal(&mut self, f: &Font, fb: &Fb) {
+        let lay = self.sync_view(f, fb);
+        self.doc().ensure_visible(lay.rows, lay.cols);
+    }
     fn open_path(&mut self, p: &Path) {
         let p = if p.is_absolute() { p.to_path_buf() } else { std::env::current_dir().unwrap_or_default().join(p) };
         let canon = std::fs::canonicalize(&p).unwrap_or(p.clone());
@@ -227,6 +247,13 @@ impl App {
                 "line_numbers" => self.show_ln = v.trim() == "1",
                 "whitespace" => self.show_ws = v.trim() == "1",
                 "current_line" => self.show_cur = v.trim() == "1",
+                "word_wrap" => self.wrap = v.trim() == "1",
+                "indent_spaces" => self.spaces = v.trim() == "1",
+                "tab_width" => {
+                    if let Ok(n @ 1..=16) = v.trim().parse() {
+                        self.tabw = n;
+                    }
+                }
                 "hidden_files" => self.show_hidden = v.trim() == "1",
                 "font_size" => {
                     if let Ok(n) = v.trim().parse() {
@@ -242,8 +269,8 @@ impl App {
         let Some(p) = Self::conf_path() else { return };
         let b = |x: bool| if x { 1 } else { 0 };
         let mut t = format!(
-            "line_numbers={}\nwhitespace={}\ncurrent_line={}\nhidden_files={}\nfont_size={}\n",
-            b(self.show_ln), b(self.show_ws), b(self.show_cur), b(self.show_hidden), self.font_size
+            "line_numbers={}\nwhitespace={}\ncurrent_line={}\nhidden_files={}\nfont_size={}\nword_wrap={}\nindent_spaces={}\ntab_width={}\n",
+            b(self.show_ln), b(self.show_ws), b(self.show_cur), b(self.show_hidden), self.font_size, b(self.wrap), b(self.spaces), self.tabw
         );
         for r in &self.recent {
             t.push_str(&format!("recent={}\n", r.display()));
@@ -275,11 +302,41 @@ impl App {
             self.ask(PK::AskQuit, String::new(), false);
         }
     }
+    /// Simpan semua yang berubah. Salah bila ada yang gagal atau masih perlu nama.
+    fn save_all(&mut self) -> bool {
+        let back = self.act;
+        let mut n = 0;
+        for i in 0..self.docs.len() {
+            if self.docs[i].modified() {
+                self.act = i;
+                // Tanpa nama: dialog simpan terbuka untuk tab ini.
+                if !self.save(false) {
+                    return false;
+                }
+                n += 1;
+            }
+        }
+        self.act = back;
+        self.msg = format!("{n} berkas disimpan");
+        true
+    }
+    fn close_all(&mut self) {
+        self.docs = vec![Doc::new(self.tabw)];
+        self.act = 0;
+    }
+    fn set_tab_width(&mut self, n: usize) {
+        self.tabw = n;
+        for d in &mut self.docs {
+            d.tabw = n;
+        }
+        self.save_conf();
+    }
     fn ask(&mut self, kind: PK, text: String, fresh: bool) {
         let origin = self.docs[self.act].cur;
         self.msgbox = match kind {
             PK::AskClose(i) => Some(MessageBox::save_changes(&self.docs[i].name())),
             PK::AskQuit => Some(MessageBox::ask(TEXT.t("dialog.save_changes_title"), TEXT.t("ask.quit"))),
+            PK::AskCloseAll => Some(MessageBox::ask(TEXT.t("dialog.save_changes_title"), TEXT.t("ask.close_all"))),
             PK::AskReload => Some(MessageBox::confirm(TEXT.t("file.reload"), TEXT.t("ask.reload"))),
             _ => None,
         }
@@ -292,7 +349,7 @@ impl App {
         self.prompt = Some(Prompt { kind, text, fresh, origin });
     }
     fn asking(&self) -> bool {
-        matches!(self.prompt.as_ref().map(|p| p.kind), Some(PK::AskClose(_) | PK::AskQuit | PK::AskReload))
+        matches!(self.prompt.as_ref().map(|p| p.kind), Some(PK::AskClose(_) | PK::AskQuit | PK::AskCloseAll | PK::AskReload))
     }
     fn answer(&mut self, answer: Answer) {
         match answer {
@@ -341,32 +398,61 @@ impl App {
             self.ask(PK::Find, String::new(), false);
             return;
         }
-        let q = self.last_find.clone().into_bytes();
+        let Ok(f) = Finder::new(&self.last_find, self.opts) else {
+            self.msg = "Regex tidak valid".into();
+            return;
+        };
         let d = &mut self.docs[self.act];
         let from = match (d.sel(), back) {
             (Some((a, _)), true) => a,
             (Some((a, _)), false) => a + 1,
             (None, _) => d.cur,
         };
-        match d.find(&q, from, back) {
-            Some(i) => {
-                d.anchor = Some(i);
-                d.cur = i + q.len();
+        match d.find(&f, from, back) {
+            Some((a, b)) => {
+                d.anchor = Some(a);
+                d.cur = b;
                 self.msg.clear();
             }
             None => self.msg = format!("Tidak ditemukan: {}", self.last_find),
         }
     }
     fn select_found(&mut self, q: &str, from: usize) -> bool {
+        let Ok(f) = Finder::new(q, self.opts) else { return false };
         let d = &mut self.docs[self.act];
-        match d.find(q.as_bytes(), from, false) {
-            Some(i) => {
-                d.anchor = Some(i);
-                d.cur = i + q.len();
+        match d.find(&f, from, false) {
+            Some((a, b)) => {
+                d.anchor = Some(a);
+                d.cur = b;
                 true
             }
             None => false,
         }
+    }
+    /// Cari bertahap dari posisi awal kotak cari.
+    fn search_typed(&mut self) {
+        let Some(p) = self.prompt.as_ref().filter(|p| p.kind == PK::Find) else { return };
+        let (q, o) = (p.text.clone(), p.origin);
+        if q.is_empty() || !self.select_found(&q, o) {
+            self.doc().goto(o, false);
+            if !q.is_empty() {
+                self.msg = if Finder::new(&q, self.opts).is_err() { "Regex tidak valid".into() } else { "Tidak ditemukan".into() };
+            }
+        } else {
+            self.msg.clear();
+        }
+    }
+    fn toggle_opt(&mut self, c: Cmd) {
+        let (on, name) = match c {
+            Cmd::MatchCase => (&mut self.opts.case, "search.match_case"),
+            Cmd::WholeWord => (&mut self.opts.word, "search.whole_word"),
+            Cmd::Regex => (&mut self.opts.regex, "search.regex"),
+            _ => return,
+        };
+        *on = !*on;
+        let msg = format!("{}: {}", TEXT.t(name), if *on { "aktif" } else { "mati" });
+        self.msg = msg;
+        self.search_typed();
     }
     fn prompt_key(&mut self, ks: u32, ch: Option<char>, ctrl: bool) {
         let Some(p) = self.prompt.as_mut() else { return };
@@ -423,13 +509,33 @@ impl App {
                 }
                 return;
             }
+            PK::AskCloseAll => {
+                match ch.map(|c| c.to_ascii_lowercase()) {
+                    Some('y') | Some('s') => {
+                        self.prompt = None;
+                        if self.save_all() {
+                            self.close_all();
+                        }
+                    }
+                    Some('n') | Some('t') => {
+                        self.prompt = None;
+                        self.close_all();
+                    }
+                    _ if ks == 0xff1b => self.prompt = None,
+                    _ => {}
+                }
+                return;
+            }
             PK::ReplAsk => {
                 let (q, r) = (self.last_find.clone(), self.last_repl.clone());
                 match (ks, ch.map(|c| c.to_ascii_lowercase())) {
                     (0xff0d, _) | (_, Some('y')) => {
+                        let finder = Finder::new(&q, self.opts);
                         let d = &mut self.docs[self.act];
-                        if let Some((a, b)) = d.sel() {
-                            d.replace(a, b, r.as_bytes(), Kind::Other);
+                        if let (Some((a, b)), Ok(f)) = (d.sel(), finder) {
+                            if let Some(new) = d.replacement(&f, a, b, &r) {
+                                d.replace(a, b, &new, Kind::Other);
+                            }
                         }
                         let c = d.cur;
                         if !self.select_found(&q, c) {
@@ -445,7 +551,10 @@ impl App {
                     }
                     (_, Some('a')) => {
                         self.prompt = None;
-                        let n = self.doc().replace_all(q.as_bytes(), r.as_bytes());
+                        let n = match Finder::new(&q, self.opts) {
+                            Ok(f) => self.doc().replace_all(&f, &r),
+                            Err(()) => 0,
+                        };
                         self.msg = format!("{n} penggantian");
                     }
                     (0xff1b, _) => self.prompt = None,
@@ -508,17 +617,9 @@ impl App {
         }
         let p = self.prompt.as_mut().unwrap();
         p.fresh = false;
-        if changed && kind == PK::Find {
+        if changed {
             // Pencarian bertahap.
-            let (q, o) = (p.text.clone(), p.origin);
-            if q.is_empty() || !self.select_found(&q, o) {
-                self.doc().goto(o, false);
-                if !q.is_empty() {
-                    self.msg = "Tidak ditemukan".into();
-                }
-            } else {
-                self.msg.clear();
-            }
+            self.search_typed();
         }
     }
     fn prompt_done(&mut self, kind: PK, text: String) {
@@ -540,7 +641,9 @@ impl App {
                 self.last_repl = text;
                 let q = self.last_find.clone();
                 let c = self.docs[self.act].sel().map(|s| s.0).unwrap_or(self.docs[self.act].cur);
-                if self.select_found(&q, c) {
+                if Finder::new(&q, self.opts).is_err() {
+                    self.msg = "Regex tidak valid".into();
+                } else if self.select_found(&q, c) {
                     self.ask(PK::ReplAsk, String::new(), false);
                 } else {
                     self.msg = format!("Tidak ditemukan: {q}");
@@ -578,7 +681,9 @@ impl App {
                     Item::new(TEXT.t("file.reload"), "", Reload),
                     Item::new(TEXT.t("file.save"), "Ctrl+S", Save),
                     Item::new(&dots("file.save_as"), "Ctrl+Shift+S", SaveAs),
+                    Item::new(TEXT.t("file.save_all"), "", SaveAll),
                     Item::new(TEXT.t("file.close"), "Ctrl+W", Close),
+                    Item::new(TEXT.t("file.close_all"), "", CloseAll),
                 ];
                 if !self.recent.is_empty() {
                     v.push(Item::sep());
@@ -625,13 +730,23 @@ impl App {
                 Item::new(TEXT.t("edit.find_previous"), "Shift+F3", FindPrev),
                 Item::new(&dots("edit.replace"), "Ctrl+H", Replace),
                 Item::sep(),
+                Item::check(TEXT.t("search.match_case"), "Alt+P", MatchCase, self.opts.case),
+                Item::check(TEXT.t("search.whole_word"), "Alt+K", WholeWord, self.opts.word),
+                Item::check(TEXT.t("search.regex"), "Alt+R", Regex, self.opts.regex),
+                Item::sep(),
                 Item::new(&dots("search.goto_line"), "Ctrl+G", Goto),
                 Item::new(TEXT.t("search.brace"), "Ctrl+E", Brace),
+                Item::sep(),
+                Item::new(TEXT.t("mark.toggle"), "Ctrl+F2", Mark),
+                Item::new(TEXT.t("mark.next"), "F2", NextMark),
+                Item::new(TEXT.t("mark.previous"), "Shift+F2", PrevMark),
+                Item::new(TEXT.t("mark.clear"), "", ClearMarks),
             ],
             3 => vec![
                 Item::check(TEXT.t("view.line_numbers"), "", LineNo, self.show_ln),
                 Item::check(TEXT.t("view.whitespace"), "", Whitespace, self.show_ws),
                 Item::check(TEXT.t("view.current_line"), "", CurLine, self.show_cur),
+                Item::check(TEXT.t("view.wrap"), "", Wrap, self.wrap),
                 Item::sep(),
                 Item::new(TEXT.t("view.zoom_in"), "Ctrl+=", ZoomIn),
                 Item::new(TEXT.t("view.zoom_out"), "Ctrl+-", ZoomOut),
@@ -641,6 +756,24 @@ impl App {
                 Item::new(TEXT.t("view.previous_tab"), "Ctrl+Shift+Tab", PrevTab),
             ],
             4 => {
+                let mut v = vec![
+                    Item::check(TEXT.t("indent.tabs"), "", UseTabs, !self.spaces),
+                    Item::check(TEXT.t("indent.spaces"), "", UseSpaces, self.spaces),
+                    Item::sep(),
+                ];
+                for n in [2, 4, 8] {
+                    v.push(Item::check(&fill(TEXT.t("indent.width"), &[&n.to_string()]), "", TabWidth(n), self.tabw == n));
+                }
+                let crlf = self.docs[self.act].crlf;
+                v.extend([
+                    Item::new(TEXT.t("indent.convert"), "", ConvertIndent),
+                    Item::sep(),
+                    Item::check(TEXT.t("eol.lf"), "", Eol(false), !crlf),
+                    Item::check(TEXT.t("eol.crlf"), "", Eol(true), crlf),
+                ]);
+                v
+            }
+            5 => {
                 let cur = self.docs[self.act].lang.name;
                 syntax::all().enumerate().map(|(i, l)| Item::check(l.name, "", Lang(i), l.name == cur)).collect()
             }
@@ -681,7 +814,47 @@ impl App {
                     None => self.msg = "Berkas belum pernah disimpan".into(),
                 }
             }
+            SaveAll => {
+                self.save_all();
+            }
             Close => self.close_tab(self.act, false),
+            CloseAll => {
+                if self.docs.iter().any(Doc::modified) {
+                    self.ask(PK::AskCloseAll, String::new(), false);
+                } else {
+                    self.close_all();
+                }
+            }
+            MatchCase | WholeWord | Regex => self.toggle_opt(c),
+            Mark => {
+                let d = self.doc();
+                let l = d.buf.line_of(d.cur);
+                d.toggle_mark(l);
+            }
+            NextMark | PrevMark => {
+                if !self.doc().next_mark(c == PrevMark) {
+                    self.msg = "Tidak ada penanda".into();
+                }
+            }
+            ClearMarks => self.doc().clear_marks(),
+            Wrap => {
+                self.wrap = !self.wrap;
+                for d in &mut self.docs {
+                    d.left = 0;
+                }
+                self.save_conf();
+            }
+            UseTabs | UseSpaces => {
+                self.spaces = c == UseSpaces;
+                self.save_conf();
+            }
+            TabWidth(n) => self.set_tab_width(n),
+            ConvertIndent => {
+                let spaces = self.spaces;
+                let n = self.doc().convert_indent(spaces);
+                self.msg = format!("{n} baris diubah ke {}", if spaces { "spasi" } else { "tab" });
+            }
+            Eol(crlf) => self.doc().crlf = crlf,
             Quit => self.try_quit(),
             Recent(i) => {
                 if let Some(p) = self.recent.get(i).cloned() {
@@ -800,6 +973,12 @@ impl App {
             Ok(mut d) => {
                 let old = &self.docs[self.act];
                 d.top = old.top;
+                d.wrap = old.wrap;
+                for l in old.mark_lines() {
+                    if l < d.buf.line_count() {
+                        d.toggle_mark(l);
+                    }
+                }
                 d.cur = old.cur.min(d.buf.len());
                 while d.cur > 0 && d.buf.byte(d.cur) & 0xc0 == 0x80 {
                     d.cur -= 1;
@@ -871,6 +1050,15 @@ impl App {
             return self.open_menu(0, true);
         }
         if alt && !ctrl {
+            let opt = match ch.map(|c| c.to_ascii_lowercase()) {
+                Some('p') => Some(Cmd::MatchCase),
+                Some('k') => Some(Cmd::WholeWord),
+                Some('r') => Some(Cmd::Regex),
+                _ => None,
+            };
+            if let Some(c) = opt {
+                return self.toggle_opt(c);
+            }
             if let Some(c) = ch.map(|c| c.to_ascii_lowercase()) {
                 if let Some(i) = menu::titles().position(|t| t.1 == c) {
                     self.prompt = None;
@@ -901,6 +1089,9 @@ impl App {
         };
         // Tombol fungsi
         let fcmd = match (ks, shift) {
+            (0xffbf, false) if ctrl => Some(Cmd::Mark),
+            (0xffbf, false) => Some(Cmd::NextMark),
+            (0xffbf, true) => Some(Cmd::PrevMark),
             (0xffbe, _) => Some(Cmd::Help),
             (0xffc0, false) => Some(Cmd::FindNext),
             (0xffc0, true) => Some(Cmd::FindPrev),
@@ -946,17 +1137,8 @@ impl App {
             match ks {
                 0xff51 => self.doc().left(shift, true),
                 0xff53 => self.doc().right(shift, true),
-                0xff52 => {
-                    let d = self.doc();
-                    d.top = d.top.saturating_sub(1);
-                    return;
-                }
-                0xff54 => {
-                    let d = self.doc();
-                    d.top += 1;
-                    d.clamp_top(rows);
-                    return;
-                }
+                0xff52 => return self.doc().scroll(-1, rows),
+                0xff54 => return self.doc().scroll(1, rows),
                 0xff50 => self.doc().goto(0, shift),
                 0xff57 => {
                     let n = self.docs[self.act].buf.len();
@@ -996,12 +1178,11 @@ impl App {
             0xff54 => d.vert(1, shift),
             0xff55 => {
                 d.vert(-page, shift);
-                d.top = d.top.saturating_sub(page as usize);
+                d.scroll(-page, rows);
             }
             0xff56 => {
                 d.vert(page, shift);
-                d.top += page as usize;
-                d.clamp_top(rows);
+                d.scroll(page, rows);
             }
             0xff50 => d.home(shift),
             0xff57 => d.end(shift),
@@ -1072,7 +1253,7 @@ impl App {
         // Area teks
         let d = &mut self.docs[self.act];
         d.clamp_top(lay.rows);
-        let top = d.top;
+        let (top, top_sub) = (d.top, d.top_sub);
         let sel = d.sel();
         let cur_line = d.buf.line_of(d.cur);
         let lines = d.buf.line_count();
@@ -1082,29 +1263,35 @@ impl App {
         }
         let brace = if sel.is_none() { d.brace_match() } else { None };
         let mut st = d.hl_state(top);
-        for r in 0..lay.rows {
-            let l = top + r;
-            if l >= lines {
-                break;
-            }
+        let mut cursor_at = None;
+        let mut r = 0;
+        let mut l = top;
+        while l < lines && r < lay.rows {
+            let rows = d.rows(l);
+            let skip = if l == top { top_sub.min(rows.len() - 1) } else { 0 };
             let y = lay.tabh + r as i32 * f.lh;
             let (ls, le) = (d.buf.line_start(l), d.buf.line_end(l));
             d.buf.slice_into(ls, le, &mut self.line);
             st = d.lang.line(&self.line, st, &mut self.toks);
+            let shown = (rows.len() - skip).min(lay.rows - r);
             if l == cur_line && sel.is_none() && self.show_cur {
-                fb.rect(tx - PAD, y, w - tx + PAD - SB, f.lh, CURLINE);
+                fb.rect(tx - PAD, y, w - tx + PAD - SB, shown as i32 * f.lh, CURLINE);
             }
-            if self.show_ln {
+            if d.marked(l) {
+                let mw = if self.show_ln { lay.gutter - 2 } else { 3 };
+                fb.rect(0, y, mw, f.lh, MARK);
+            }
+            if self.show_ln && skip == 0 {
                 let num = (l + 1).to_string();
                 let nx = lay.gutter - 6 - num.len() as i32 * f.cw;
                 f.text(fb, nx, y, &num, if l == cur_line { FG } else { DIM }, w);
             }
             // Seleksi sampai akhir baris
             if let Some((a, b)) = sel {
-                if a <= le && b > le && le >= ls {
-                    let c = d.col_of(le) as i32 - d.left as i32;
+                if a <= le && b > le && le >= ls && rows.len() - skip <= lay.rows - r {
+                    let c = d.view_pos(le).2 as i32 - d.left as i32;
                     let sx = tx + c.max(0) * f.cw;
-                    fb.rect(sx, y, f.cw / 2, f.lh, SELBG);
+                    fb.rect(sx, y + (shown - 1) as i32 * f.lh, f.cw / 2, f.lh, SELBG);
                 }
             }
             if rtl::applies(&self.line) {
@@ -1119,13 +1306,27 @@ impl App {
                     |i| tok_color(toks[i]),
                     |i| sel.filter(|&(a, b)| ls + i >= a && ls + i < b).map(|_| SELBG),
                 );
+                if let Some(at) = cursor {
+                    cursor_at = Some((line.cursor_x(at), y));
+                }
+                r += 1;
+                l += 1;
                 continue;
             }
+            for k in skip..skip + shown {
+            let y = lay.tabh + r as i32 * f.lh;
+            let (from, to) = (rows[k] - ls, rows.get(k + 1).map_or(le, |&p| p) - ls);
+            if l == cur_line && d.cur >= ls + from && (d.cur < ls + to || k + 1 == rows.len()) {
+                let c = d.view_pos(d.cur).2 as i32 - d.left as i32;
+                if c >= 0 {
+                    cursor_at = Some((tx + c * f.cw, y));
+                }
+            }
             let mut col = 0usize;
-            let mut i = 0;
+            let mut i = from;
             let s = &self.line;
             let maxcol = d.left + lay.cols + 1;
-            while i < s.len() && col < maxcol {
+            while i < to && col < maxcol {
                 let b = s[i];
                 let n = syntax::utf8_len(b).min(s.len() - i);
                 let (ch, wcol) = if b == b'\t' {
@@ -1162,30 +1363,26 @@ impl App {
                 col += wcol;
                 i += n;
             }
+            r += 1;
+            }
+            l += 1;
         }
         // Kursor
         let cl = d.buf.line_of(d.cur);
-        if cl >= top && cl < top + lay.rows {
-            let c = d.col_of(d.cur) as i32 - d.left as i32;
-            let ls = d.buf.line_start(cl);
-            d.buf.slice_into(ls, d.buf.line_end(cl), &mut self.line);
-            let arabic = rtl::applies(&self.line).then(|| rtl::Line::new(&self.line, mf, tx, w - SB, Some(d.cur - ls)).cursor_x(d.cur - ls));
-            if c >= 0 || arabic.is_some() {
-                let y = lay.tabh + (cl - top) as i32 * f.lh;
-                let cx = arabic.unwrap_or(tx + c * f.cw);
-                if focused {
-                    fb.rect(cx, y, 2, f.lh, 0x000000);
-                } else {
-                    fb.rect(cx, y, 1, f.lh, DIM);
-                }
+        if let Some((cx, y)) = cursor_at {
+            if focused {
+                fb.rect(cx, y, 2, f.lh, 0x000000);
+            } else {
+                fb.rect(cx, y, 1, f.lh, DIM);
             }
         }
         // Bilah gulir
         let ah = h - lay.tabh - lay.stath;
         fb.rect(w - SB, lay.tabh, SB, ah, 0xeeeeee);
-        if lines > lay.rows {
-            let th = (ah as usize * lay.rows / lines).max(16) as i32;
-            let ty = lay.tabh + ((ah - th) as usize * top / (lines - lay.rows).max(1)) as i32;
+        let (at, total) = d.scroll_extent();
+        if total > lay.rows {
+            let th = (ah as usize * lay.rows / total).max(16) as i32;
+            let ty = lay.tabh + ((ah - th) as usize * at.min(total - lay.rows) / (total - lay.rows)) as i32;
             fb.rect(w - SB + 1, ty, SB - 2, th, 0xb0b0b0);
         }
         // Bilah status
@@ -1211,14 +1408,23 @@ impl App {
         let asking = self.asking();
         if let Some(p) = self.prompt.as_ref().filter(|_| !asking) {
             let label = match p.kind {
-                PK::Find => "Cari: ",
-                PK::Repl1 => "Ganti, cari: ",
+                PK::Find => "Cari",
+                PK::Repl1 => "Ganti, cari",
                 PK::Repl2 => "Ganti dengan: ",
                 PK::ReplAsk => "Ganti ini? Enter/y=ya  n=lewati  a=semua  Esc=selesai",
                 PK::Goto => "Ke baris atau baris:kolom: ",
-                PK::AskClose(_) | PK::AskQuit | PK::AskReload => "",
+                PK::AskClose(_) | PK::AskQuit | PK::AskCloseAll | PK::AskReload => "",
             };
-            let lw = mf.text_var(fb, 8, ty, label, ACCENT, w - rw - 24);
+            let mut label = label.to_string();
+            if matches!(p.kind, PK::Find | PK::Repl1) {
+                let on: Vec<&str> = [(self.opts.case, "Aa"), (self.opts.word, "kata"), (self.opts.regex, "regex")]
+                    .iter().filter(|o| o.0).map(|o| o.1).collect();
+                if !on.is_empty() {
+                    label = format!("{label} [{}]", on.join(" "));
+                }
+                label.push_str(": ");
+            }
+            let lw = mf.text_var(fb, 8, ty, &label, ACCENT, w - rw - 24);
             let maxw = w - rw - 24 - lw;
             // Tampilkan ujung kanan teks bila terlalu panjang.
             let shown = mf.tail_fit(&p.text, maxw - 4);
@@ -1251,7 +1457,7 @@ impl App {
 const HELP: &str = "rpad — pintasan keyboard
 
 Menu: F10 atau Alt+huruf bergaris bawah (Alt+B Berkas, Alt+S Sunting, Alt+C Cari,
-Alt+T Tampilan, Alt+H Bahasa, Alt+N Bantuan). Panah untuk memilih, Enter menjalankan.
+Alt+T Tampilan, Alt+D Dokumen, Alt+H Bahasa, Alt+N Bantuan). Panah untuk memilih, Enter menjalankan.
 
 Berkas
   Ctrl+N  baru              Ctrl+O  buka (dialog)       Ctrl+S  simpan
@@ -1275,11 +1481,17 @@ Sunting
 Cari
   Ctrl+F  cari bertahap (huruf kecil semua = tidak peka huruf besar)
   F3 / Shift+F3  berikut / sebelumnya                   Ctrl+H  ganti
+  Alt+P  peka huruf besar   Alt+K  kata utuh            Alt+R  ekspresi reguler
+  Regex: pengganti boleh memakai $1, \\n, \\t
   Ctrl+G  ke baris atau baris:kolom  Ctrl+E  ke pasangan kurung
+  Ctrl+F2  pasang/lepas penanda      F2 / Shift+F2  penanda berikut / sebelumnya
+
+Dokumen
+  Menu Dokumen: indentasi tab atau spasi, lebar 2/4/8, konversi indentasi, akhir baris LF/CRLF
 
 Tampilan
   Ctrl+= / Ctrl+- / Ctrl+0  ukuran font                 menu Tampilan: nomor baris,
-  spasi dan tab, sorot baris aktif (tersimpan di ~/.config/rpad/rpad.conf)
+  spasi dan tab, sorot baris aktif, bungkus baris (tersimpan di ~/.config/rpad/rpad.conf)
 
 Mouse
   Klik ganda / tiga kali  pilih kata / baris            Klik tengah  tempel PRIMARY
@@ -1341,12 +1553,18 @@ fn upper(ks: u32) -> u32 {
         _ => ks,
     }
 }
-/// The byte of line `l` that the pointer is on.
-fn point(d: &doc::Doc, l: usize, col: usize, font: &Font, x: i32, left: i32, right: i32) -> usize {
+/// The byte that the pointer is on, `row` display rows below the top of the window.
+fn point(d: &doc::Doc, row: isize, col: usize, font: &Font, x: i32, left: i32, right: i32) -> usize {
+    let top = (d.top, d.top_sub);
+    let (l, sub) = d.step(top, row);
+    // Below the last row of the text.
+    if row > 0 && d.step(top, row - 1) == (l, sub) {
+        return d.buf.len();
+    }
     let (start, mut line) = (d.buf.line_start(l), Vec::new());
     d.buf.slice_into(start, d.buf.line_end(l), &mut line);
     if !rtl::applies(&line) {
-        return d.pos_at(l, col);
+        return d.pos_in_row(l, sub, col);
     }
     let cursor = (d.buf.line_of(d.cur) == l).then(|| d.cur - start);
     start + rtl::Line::new(&line, font, left, right, cursor).hit(x)
@@ -1427,9 +1645,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         docs: vec![Doc::new(tabw)], act: 0, prompt: None, msg: String::new(), clip: None, own_primary: false,
         last_find: String::new(), last_repl: String::new(), reqs: vec![], tabw, spaces, quit: false,
         tabs: Tabs::new(), ui_fonts: Fonts::load(), msgbox: None, line: vec![], toks: vec![], dlg: None, menu: Menu::new(), show_ln: true, show_ws: false,
-        show_cur: true, show_hidden: false, recent: vec![], font_size: default_font_size(),
+        show_cur: true, wrap: false, opts: Opts::default(), show_hidden: false, recent: vec![], font_size: default_font_size(),
     };
     app.load_conf();
+    if std::env::var_os("RPAD_TAB").is_some() {
+        app.tabw = tabw;
+    }
+    if std::env::var_os("RPAD_SPACES").is_some() {
+        app.spaces = spaces;
+    }
+    app.docs[0].tabw = app.tabw;
     if std::env::var_os("RPAD_FONT_SIZE").is_some() {
         app.font_size = default_font_size();
     }
@@ -1472,8 +1697,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         let internal = if sel == atoms.CLIPBOARD { app.clip.clone() } else if app.own_primary { app.docs[app.act].sel_text() } else { None };
                         if let Some(t) = internal {
                             app.paste_bytes(t);
-                            let lay = app.layout(&font, &fb);
-                            app.doc().ensure_visible(lay.rows, lay.cols);
+                            app.reveal(&font, &fb);
                         } else {
                             let _ = conn.delete_property(win, atoms.RPAD_SEL);
                             conn.convert_selection(win, sel, atoms.UTF8_STRING, atoms.RPAD_SEL, last_time)?;
@@ -1492,7 +1716,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             None => conn.wait_for_event()?,
         });
         while let Some(e) = ev.take() {
-            let lay = app.layout(&font, &fb);
+            let lay = app.sync_view(&font, &fb);
             match e {
                 Event::Expose(x) => {
                     if x.count == 0 {
@@ -1528,15 +1752,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         Some(typed) => typed.chars().for_each(|c| app.key(ks, Some(c), shift, ctrl, alt, lay.rows)),
                         None => app.key(ks, ks_char(ks), shift, ctrl, alt, lay.rows),
                     }
-                    if app.prompt.is_none() {
-                        let lay = app.layout(&font, &fb);
-                        let d = app.doc();
-                        if !(ctrl && matches!(ks, 0xff52 | 0xff54)) {
-                            d.ensure_visible(lay.rows, lay.cols);
-                        }
-                    } else {
-                        let lay = app.layout(&font, &fb);
-                        app.doc().ensure_visible(lay.rows, lay.cols);
+                    // Ctrl+Atas/Bawah hanya menggulir, kursor tidak diikuti.
+                    if app.prompt.is_some() || !(ctrl && matches!(ks, 0xff52 | 0xff54)) {
+                        app.reveal(&font, &fb);
                     }
                     redraw = true;
                 }
@@ -1599,28 +1817,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     if y >= fb.h - lay.stath {
                         continue;
                     }
+                    // Tab aktif bisa baru saja berganti lewat klik.
+                    app.sync_view(&font, &fb);
                     let d = &mut app.docs[app.act];
                     let hscroll = shift || matches!(b.detail, 6 | 7);
                     match b.detail {
                         4 | 6 if hscroll => d.left = d.left.saturating_sub(6),
                         5 | 7 if hscroll => d.left += 6,
-                        4 => d.top = d.top.saturating_sub(3),
-                        5 => {
-                            d.top += 3;
-                            d.clamp_top(lay.rows);
-                        }
+                        4 => d.scroll(-3, lay.rows),
+                        5 => d.scroll(3, lay.rows),
                         1 | 2 | 3 => {
                             if b.detail == 1 && x >= fb.w - SB {
                                 drag_sb = true;
                                 let ah = fb.h - lay.tabh - lay.stath;
-                                d.top = ((y - lay.tabh).max(0) as usize * d.buf.line_count()) / ah.max(1) as usize;
-                                d.top = d.top.saturating_sub(lay.rows / 2);
-                                d.clamp_top(lay.rows);
+                                let at = ((y - lay.tabh).max(0) as usize * d.scroll_extent().1) / ah.max(1) as usize;
+                                d.seek(at.saturating_sub(lay.rows / 2), lay.rows);
                                 continue;
                             }
-                            let l = d.top + ((y - lay.tabh).max(0) / font.lh) as usize;
+                            let row = ((y - lay.tabh).max(0) / font.lh) as isize;
                             let col = d.left as i32 + (x - lay.gutter - PAD + font.cw / 2).max(0) / font.cw;
-                            let p = if l >= d.buf.line_count() { d.buf.len() } else { point(d, l, col as usize, &menu_font, x, lay.gutter + PAD, fb.w - SB) };
+                            let p = point(d, row, col as usize, &menu_font, x, lay.gutter + PAD, fb.w - SB);
                             match b.detail {
                                 1 => {
                                     let n = if b.time.wrapping_sub(clicks.0) < 400 && (x - clicks.1).abs() < 4 && (y - clicks.2).abs() < 4 { clicks.3 % 3 + 1 } else { 1 };
@@ -1697,25 +1913,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     let d = &mut app.docs[app.act];
                     if drag_sb {
                         let ah = fb.h - lay.tabh - lay.stath;
-                        d.top = ((y - lay.tabh).max(0) as usize * d.buf.line_count()) / ah.max(1) as usize;
-                        d.top = d.top.saturating_sub(lay.rows / 2);
-                        d.clamp_top(lay.rows);
+                        let at = ((y - lay.tabh).max(0) as usize * d.scroll_extent().1) / ah.max(1) as usize;
+                        d.seek(at.saturating_sub(lay.rows / 2), lay.rows);
                         redraw = true;
                         continue;
                     }
                     if y < lay.tabh {
-                        d.top = d.top.saturating_sub(1);
+                        d.scroll(-1, lay.rows);
                     } else if y >= fb.h - lay.stath {
-                        d.top += 1;
-                        d.clamp_top(lay.rows);
+                        d.scroll(1, lay.rows);
                     }
-                    let row = ((y - lay.tabh).max(0) / font.lh).min(lay.rows as i32 - 1);
-                    let l = d.top + row as usize;
+                    let row = ((y - lay.tabh).max(0) / font.lh).min(lay.rows as i32 - 1) as isize;
                     if x < lay.gutter && d.left > 0 {
                         d.left -= 1;
                     }
                     let col = d.left as i32 + (x - lay.gutter - PAD + font.cw / 2).max(0) / font.cw;
-                    let p = if l >= d.buf.line_count() { d.buf.len() } else { point(d, l, col as usize, &menu_font, x, lay.gutter + PAD, fb.w - SB) };
+                    let p = point(d, row, col as usize, &menu_font, x, lay.gutter + PAD, fb.w - SB);
                     if d.anchor.is_none() {
                         d.anchor = Some(d.cur);
                     }
@@ -1812,8 +2025,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             if r.value.is_empty() {
                                 let data = incr_in.take().unwrap();
                                 app.paste_bytes(data);
-                                let lay = app.layout(&font, &fb);
-                                app.doc().ensure_visible(lay.rows, lay.cols);
+                                app.reveal(&font, &fb);
                                 redraw = true;
                             } else {
                                 buf.extend_from_slice(&r.value);
@@ -1851,8 +2063,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     } else {
                         let v = if r.type_ == u32::from(AtomEnum::STRING) { r.value.iter().map(|&b| b as char).collect::<String>().into_bytes() } else { r.value };
                         app.paste_bytes(v);
-                        let lay = app.layout(&font, &fb);
-                        app.doc().ensure_visible(lay.rows, lay.cols);
+                        app.reveal(&font, &fb);
                         redraw = true;
                     }
                 }
@@ -1875,8 +2086,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             for f in std::mem::take(&mut incoming) {
                 app.open_path(&f);
             }
-            let lay = app.layout(&font, &fb);
-            app.doc().ensure_visible(lay.rows, lay.cols);
+            app.reveal(&font, &fb);
             redraw = true;
         }
         handle_reqs!();

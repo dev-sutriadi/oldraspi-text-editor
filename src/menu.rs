@@ -4,10 +4,11 @@ use ruztpi_text::{plain, Catalog};
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Cmd {
-    New, Open, Save, SaveAs, Reload, Close, Quit, Recent(usize),
+    New, Open, Save, SaveAs, SaveAll, Reload, Close, CloseAll, Quit, Recent(usize),
     Undo, Redo, Cut, Copy, Paste, Delete, SelectAll, DupLine, DelLine, Comment, Upper, Lower, Indent, Unindent,
     Find, FindNext, FindPrev, Replace, Goto, Brace,
-    LineNo, Whitespace, CurLine, ZoomIn, ZoomOut, ZoomReset, NextTab, PrevTab,
+    MatchCase, WholeWord, Regex, Mark, NextMark, PrevMark, ClearMarks,
+    LineNo, Whitespace, CurLine, Wrap, UseTabs, UseSpaces, TabWidth(usize), ConvertIndent, Eol(bool), ZoomIn, ZoomOut, ZoomReset, NextTab, PrevTab,
     Lang(usize), Help, About, Nop,
 }
 
@@ -34,7 +35,7 @@ impl Item {
 }
 
 /// Kunci judul menu; teksnya di `ruztpi-text`, dengan `&` sebelum huruf pintas Alt.
-const TITLE_KEYS: [&str; 6] = ["menu.file", "menu.edit", "menu.search", "menu.view", "menu.language", "menu.help"];
+const TITLE_KEYS: [&str; 7] = ["menu.file", "menu.edit", "menu.search", "menu.view", "menu.document", "menu.language", "menu.help"];
 pub const TITLE_COUNT: usize = TITLE_KEYS.len();
 
 /// Teks khusus rpad di atas istilah bersama.

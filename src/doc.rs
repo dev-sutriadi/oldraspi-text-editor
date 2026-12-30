@@ -1,7 +1,150 @@
 //! Dokumen: buffer, kursor, seleksi, undo/redo, cari/ganti, simpan/buka.
 use crate::buffer::Gap;
+use crate::rtl;
 use crate::syntax::{self, Lang};
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+/// Di atas ukuran ini bilah gulir pada mode bungkus memakai baris dokumen (perkiraan).
+const EXACT_SCROLL: usize = 256 * 1024;
+
+/// Opsi pencarian; tanpa `case` berlaku "smart case".
+#[derive(Clone, Copy, Default)]
+pub struct Opts {
+    pub case: bool,
+    pub word: bool,
+    pub regex: bool,
+}
+
+/// Pencari yang sudah disiapkan dari teks pencarian dan opsinya.
+pub struct Finder {
+    re: Option<regex_lite::Regex>,
+    lit: Vec<u8>,
+    ci: bool,
+    word: bool,
+}
+
+impl Finder {
+    pub fn new(q: &str, o: Opts) -> Result<Finder, ()> {
+        // "Smart case": huruf kecil semua = tidak peka huruf besar.
+        let ci = !o.case && !q.bytes().any(|b| b.is_ascii_uppercase());
+        let re = if o.regex {
+            Some(regex_lite::RegexBuilder::new(q).case_insensitive(ci).multi_line(true).build().map_err(|_| ())?)
+        } else {
+            None
+        };
+        let lit = if ci { q.as_bytes().to_ascii_lowercase() } else { q.as_bytes().to_vec() };
+        Ok(Finder { re, lit, ci, word: o.word })
+    }
+    fn whole(&self, hay: &[u8], a: usize, b: usize) -> bool {
+        !self.word || !((a > 0 && is_word(hay[a - 1])) || (b < hay.len() && is_word(hay[b])))
+    }
+    /// Kecocokan tidak kosong pertama yang mulai pada atau sesudah `from`.
+    fn at(&self, hay: &[u8], mut from: usize) -> Option<(usize, usize)> {
+        if let Some(re) = &self.re {
+            let t = std::str::from_utf8(hay).ok()?;
+            while from <= t.len() {
+                while !t.is_char_boundary(from) {
+                    from += 1;
+                }
+                let m = re.find_at(t, from)?;
+                if m.end() > m.start() && self.whole(hay, m.start(), m.end()) {
+                    return Some((m.start(), m.end()));
+                }
+                from = m.start() + 1;
+            }
+            return None;
+        }
+        let n = self.lit.len();
+        if n == 0 || hay.len() < n {
+            return None;
+        }
+        let first = self.lit[0];
+        (from..=hay.len() - n)
+            .find(|&i| {
+                let w = &hay[i..i + n];
+                let same = if self.ci {
+                    w[0].to_ascii_lowercase() == first && w.iter().zip(&self.lit).all(|(a, b)| a.to_ascii_lowercase() == *b)
+                } else {
+                    w[0] == first && w == self.lit.as_slice()
+                };
+                same && self.whole(hay, i, i + n)
+            })
+            .map(|i| (i, i + n))
+    }
+    /// Semua kecocokan beserta teks penggantinya (`$1`, `\n`, `\t` pada mode regex).
+    fn replacements(&self, hay: &[u8], with: &str) -> Vec<(usize, usize, Vec<u8>)> {
+        let mut out = vec![];
+        if let Some(re) = &self.re {
+            let Ok(t) = std::str::from_utf8(hay) else { return out };
+            let with = unescape(with);
+            for c in re.captures_iter(t) {
+                let m = c.get(0).unwrap();
+                if self.whole(hay, m.start(), m.end()) {
+                    let mut r = String::new();
+                    c.expand(&with, &mut r);
+                    out.push((m.start(), m.end(), r.into_bytes()));
+                }
+            }
+        } else {
+            let mut i = 0;
+            while let Some((a, b)) = self.at(hay, i) {
+                out.push((a, b, with.as_bytes().to_vec()));
+                i = b;
+            }
+        }
+        out
+    }
+}
+
+fn unescape(s: &str) -> String {
+    let mut o = String::with_capacity(s.len());
+    let mut it = s.chars();
+    while let Some(c) = it.next() {
+        if c != '\\' {
+            o.push(c);
+            continue;
+        }
+        match it.next() {
+            Some('n') => o.push('\n'),
+            Some('t') => o.push('\t'),
+            Some('\\') => o.push('\\'),
+            Some(x) => {
+                o.push('\\');
+                o.push(x);
+            }
+            None => o.push('\\'),
+        }
+    }
+    o
+}
+
+/// Posisi (byte dalam baris) tempat baris tampilan berikutnya mulai, bila dibungkus selebar `width` kolom.
+fn wrap_breaks(line: &[u8], width: usize, tabw: usize) -> Vec<usize> {
+    let advance = |col: usize, b: u8| {
+        if b == b'\t' { (col / tabw + 1) * tabw } else if b & 0xc0 != 0x80 { col + 1 } else { col }
+    };
+    let mut out = vec![];
+    let (mut col, mut start, mut space, mut i) = (0, 0, 0, 0);
+    while i < line.len() {
+        let b = line[i];
+        let next = advance(col, b);
+        if next > width && i > start && b & 0xc0 != 0x80 {
+            let at = if space > start { space } else { i };
+            out.push(at);
+            start = at;
+            col = line[at..i].iter().fold(0, |c, &b| advance(c, b));
+            continue;
+        }
+        col = next;
+        if b == b' ' || b == b'\t' {
+            space = i + 1;
+        }
+        i += 1;
+    }
+    out
+}
 
 struct Op {
     pos: usize,
@@ -42,6 +185,20 @@ pub struct Doc {
     next_id: u64,
     hl: Vec<u8>,
     pub tabw: usize,
+    /// Lebar bungkus dalam kolom; 0 = tanpa bungkus baris.
+    pub wrap: usize,
+    /// Baris tampilan ke berapa dari baris `top` yang ada di paling atas.
+    pub top_sub: usize,
+    saved_crlf: bool,
+    /// Posisi byte penanda, terurut.
+    marks: Vec<usize>,
+    rev: u64,
+    rows_cache: RefCell<Option<RowsCache>>,
+}
+
+struct RowsCache {
+    key: (usize, usize, usize, u64),
+    rows: Rc<Vec<usize>>,
 }
 
 fn prev_boundary(g: &Gap, mut p: usize) -> usize {
@@ -74,7 +231,8 @@ impl Doc {
         Doc {
             buf: Gap::new(Vec::new()), path: None, cur: 0, anchor: None, want_col: None, top: 0, left: 0,
             crlf: false, lossy: false, lang: &syntax::PLAIN, undo: vec![], redo: vec![], group: None,
-            saved_id: 0, next_id: 1, hl: vec![0], tabw,
+            saved_id: 0, next_id: 1, hl: vec![0], tabw, wrap: 0, top_sub: 0, saved_crlf: false, marks: vec![], rev: 0,
+            rows_cache: RefCell::new(None),
         }
     }
     pub fn open(path: &Path, tabw: usize) -> std::io::Result<Doc> {
@@ -87,6 +245,7 @@ impl Doc {
                 }
                 if data.windows(2).any(|w| w == b"\r\n") {
                     d.crlf = true;
+                    d.saved_crlf = true;
                     let mut o = Vec::with_capacity(data.len());
                     let mut i = 0;
                     while i < data.len() {
@@ -134,7 +293,7 @@ impl Doc {
         }
     }
     pub fn modified(&self) -> bool {
-        self.undo.last().map(|e| e.id).unwrap_or(0) != self.saved_id || self.group.is_some()
+        self.undo.last().map(|e| e.id).unwrap_or(0) != self.saved_id || self.group.is_some() || self.crlf != self.saved_crlf
     }
     pub fn save(&mut self) -> std::io::Result<()> {
         let path = self.path.clone().ok_or_else(|| std::io::Error::other("belum ada nama berkas"))?;
@@ -176,6 +335,7 @@ impl Doc {
         }
         self.close_group();
         self.saved_id = self.undo.last().map(|e| e.id).unwrap_or(0);
+        self.saved_crlf = self.crlf;
         self.lossy = false;
         self.buf.shrink();
         Ok(())
@@ -276,9 +436,11 @@ impl Doc {
         p
     }
     pub fn vert(&mut self, d: isize, ext: bool) {
-        let col = self.want_col.unwrap_or_else(|| self.col_of(self.cur));
-        let l = self.buf.line_of(self.cur) as isize + d;
-        let p = if l < 0 { 0 } else if l as usize >= self.buf.line_count() { self.buf.len() } else { self.pos_at(l as usize, col) };
+        let (line, row, here) = self.view_pos(self.cur);
+        let col = self.want_col.unwrap_or(here);
+        let (l, s) = self.step((line, row), d);
+        // Melewati ujung dokumen: ke awal atau akhir.
+        let p = if (l, s) == (line, row) && d < 0 { 0 } else if (l, s) == (line, row) && d > 0 { self.buf.len() } else { self.pos_in_row(l, s, col) };
         self.goto(p, ext);
         self.want_col = Some(col);
     }
@@ -317,6 +479,15 @@ impl Doc {
         self.hl.truncate(l + 1);
         let del = self.buf.delete(pos, n);
         self.buf.insert(pos, ins);
+        self.rev += 1;
+        let line_break = ins.last() == Some(&b'\n');
+        for m in &mut self.marks {
+            if *m >= pos + n && (*m > pos || line_break) {
+                *m = *m + ins.len() - n;
+            } else if *m > pos {
+                *m = pos;
+            }
+        }
         del
     }
     fn close_typing(&mut self) {
@@ -606,75 +777,236 @@ impl Doc {
     }
 
     // ---------- cari ----------
-    fn matcher(q: &[u8]) -> (Vec<u8>, bool) {
-        // "Smart case": huruf kecil semua = tidak peka huruf besar.
-        let ci = !q.iter().any(|b| b.is_ascii_uppercase());
-        (if ci { q.to_ascii_lowercase() } else { q.to_vec() }, ci)
-    }
-    pub fn find(&mut self, q: &[u8], from: usize, back: bool) -> Option<usize> {
-        if q.is_empty() {
-            return None;
-        }
-        let (q, ci) = Self::matcher(q);
+    /// Cari dari `from` (memutar di ujung dokumen); hasilnya rentang kecocokan.
+    pub fn find(&mut self, f: &Finder, from: usize, back: bool) -> Option<(usize, usize)> {
         let hay = self.buf.contiguous();
-        let eq = |i: usize| -> bool {
-            if ci { hay[i..i + q.len()].iter().zip(&q).all(|(a, b)| a.to_ascii_lowercase() == *b) } else { &hay[i..i + q.len()] == q.as_slice() }
-        };
-        if hay.len() < q.len() {
-            return None;
-        }
-        let last = hay.len() - q.len();
-        let first = q[0];
-        let hit = |b: u8| if ci { b.to_ascii_lowercase() == first } else { b == first };
         if !back {
-            let scan = |lo: usize, hi: usize| (lo..=hi).find(|&i| hit(hay[i]) && eq(i));
-            let from = from.min(last + 1);
-            if from <= last {
-                if let Some(i) = scan(from, last) {
-                    return Some(i);
-                }
-            }
-            if from > 0 { scan(0, (from - 1).min(last)) } else { None }
-        } else {
-            let scan = |lo: usize, hi: usize| (lo..=hi).rev().find(|&i| hit(hay[i]) && eq(i));
-            if from > 0 {
-                if let Some(i) = scan(0, (from - 1).min(last)) {
-                    return Some(i);
-                }
-            }
-            scan(from.min(last), last)
+            return f.at(hay, from).or_else(|| f.at(hay, 0));
         }
+        let (mut before, mut last, mut i) = (None, None, 0);
+        while let Some(m) = f.at(hay, i) {
+            if m.0 < from {
+                before = Some(m);
+            } else if before.is_some() {
+                break;
+            }
+            last = Some(m);
+            i = m.0 + 1;
+        }
+        before.or(last)
     }
-    pub fn replace_all(&mut self, q: &[u8], with: &[u8]) -> usize {
-        if q.is_empty() {
-            return 0;
-        }
-        let (ql, ci) = Self::matcher(q);
-        let mut hits = vec![];
-        {
-            let hay = self.buf.contiguous();
-            let mut i = 0;
-            while i + ql.len() <= hay.len() {
-                let m = if ci { hay[i..i + ql.len()].iter().zip(&ql).all(|(a, b)| a.to_ascii_lowercase() == *b) } else { hay[i..i + ql.len()] == ql[..] };
-                if m {
-                    hits.push(i);
-                    i += ql.len();
-                } else {
-                    i += 1;
-                }
-            }
-        }
+    /// Teks pengganti bila rentang [a,b) memang sebuah kecocokan.
+    pub fn replacement(&mut self, f: &Finder, a: usize, b: usize, with: &str) -> Option<Vec<u8>> {
+        let hay = self.buf.contiguous();
+        f.replacements(hay, with).into_iter().find(|r| r.0 == a && r.1 == b).map(|r| r.2)
+    }
+    pub fn replace_all(&mut self, f: &Finder, with: &str) -> usize {
+        let hits = f.replacements(self.buf.contiguous(), with);
         if hits.is_empty() {
             return 0;
         }
         let keep = self.cur;
         self.begin();
-        for &h in hits.iter().rev() {
-            self.replace(h, h + ql.len(), with, Kind::Other);
+        for (a, b, r) in hits.iter().rev() {
+            self.replace(*a, *b, r, Kind::Other);
         }
         self.end_group();
         self.cur = keep.min(self.buf.len());
+        while self.cur > 0 && self.cur < self.buf.len() && self.buf.byte(self.cur) & 0xc0 == 0x80 {
+            self.cur -= 1;
+        }
         hits.len()
+    }
+
+    // ---------- baris tampilan (bungkus baris) ----------
+    /// Posisi awal tiap baris tampilan dari baris dokumen `l`.
+    pub fn rows(&self, l: usize) -> Rc<Vec<usize>> {
+        let key = (l, self.wrap, self.tabw, self.rev);
+        if let Some(c) = self.rows_cache.borrow().as_ref() {
+            if c.key == key {
+                return c.rows.clone();
+            }
+        }
+        let start = self.buf.line_start(l);
+        let mut v = vec![start];
+        if self.wrap > 0 {
+            let line = self.buf.slice(start, self.buf.line_end(l));
+            // Baris kanan-ke-kiri digambar utuh dengan huruf proporsional.
+            if !rtl::applies(&line) {
+                v.extend(wrap_breaks(&line, self.wrap, self.tabw).into_iter().map(|i| start + i));
+            }
+        }
+        let rows = Rc::new(v);
+        *self.rows_cache.borrow_mut() = Some(RowsCache { key, rows: rows.clone() });
+        rows
+    }
+    /// (baris dokumen, baris tampilan di dalamnya, kolom di baris tampilan itu).
+    pub fn view_pos(&self, p: usize) -> (usize, usize, usize) {
+        let l = self.buf.line_of(p);
+        if self.wrap == 0 {
+            return (l, 0, self.col_of(p));
+        }
+        let rows = self.rows(l);
+        let row = rows.partition_point(|&r| r <= p).saturating_sub(1);
+        let mut col = 0;
+        for i in rows[row]..p {
+            let b = self.buf.byte(i);
+            if b == b'\t' {
+                col = (col / self.tabw + 1) * self.tabw;
+            } else if b & 0xc0 != 0x80 {
+                col += 1;
+            }
+        }
+        (l, row, col)
+    }
+    pub fn pos_in_row(&self, l: usize, row: usize, col: usize) -> usize {
+        if self.wrap == 0 {
+            return self.pos_at(l, col);
+        }
+        let rows = self.rows(l);
+        let row = row.min(rows.len() - 1);
+        let last = row + 1 == rows.len();
+        let end = if last { self.buf.line_end(l) } else { rows[row + 1] };
+        let (mut i, mut c) = (rows[row], 0);
+        while i < end {
+            let w = if self.buf.byte(i) == b'\t' { (c / self.tabw + 1) * self.tabw - c } else { 1 };
+            if c + w > col {
+                break;
+            }
+            c += w;
+            i = next_boundary(&self.buf, i);
+        }
+        if !last && i >= end { prev_boundary(&self.buf, end) } else { i }
+    }
+    /// Geser `d` baris tampilan dari (baris, baris tampilan), berhenti di ujung dokumen.
+    pub fn step(&self, (mut l, mut row): (usize, usize), mut d: isize) -> (usize, usize) {
+        let lines = self.buf.line_count();
+        if self.wrap == 0 {
+            return ((l as isize + d).clamp(0, lines as isize - 1) as usize, 0);
+        }
+        while d < 0 {
+            if row > 0 {
+                row -= 1;
+            } else if l > 0 {
+                l -= 1;
+                row = self.rows(l).len() - 1;
+            } else {
+                break;
+            }
+            d += 1;
+        }
+        while d > 0 {
+            if row + 1 < self.rows(l).len() {
+                row += 1;
+            } else if l + 1 < lines {
+                l += 1;
+                row = 0;
+            } else {
+                break;
+            }
+            d -= 1;
+        }
+        (l, row)
+    }
+    pub fn scroll(&mut self, d: isize, rows: usize) {
+        (self.top, self.top_sub) = self.step((self.top, self.top_sub), d);
+        self.clamp_top(rows);
+    }
+    /// (posisi atas, jumlah baris) untuk bilah gulir.
+    pub fn scroll_extent(&self) -> (usize, usize) {
+        let lines = self.buf.line_count();
+        if self.wrap == 0 || self.buf.len() > EXACT_SCROLL {
+            return (self.top, lines);
+        }
+        let (mut top, mut total) = (0, 0);
+        for l in 0..lines {
+            if l == self.top {
+                top = total + self.top_sub;
+            }
+            total += self.rows(l).len();
+        }
+        (top, total)
+    }
+    /// Jadikan baris tampilan ke-`n` baris teratas (seret bilah gulir).
+    pub fn seek(&mut self, n: usize, rows: usize) {
+        if self.wrap == 0 || self.buf.len() > EXACT_SCROLL {
+            (self.top, self.top_sub) = (n, 0);
+        } else {
+            (self.top, self.top_sub) = self.step((0, 0), n as isize);
+        }
+        self.clamp_top(rows);
+    }
+
+    // ---------- penanda ----------
+    pub fn marked(&self, l: usize) -> bool {
+        let (s, e) = (self.buf.line_start(l), self.buf.line_end(l));
+        let i = self.marks.partition_point(|&m| m < s);
+        self.marks.get(i).is_some_and(|&m| m <= e)
+    }
+    pub fn toggle_mark(&mut self, l: usize) {
+        let (s, e) = (self.buf.line_start(l), self.buf.line_end(l));
+        if self.marked(l) {
+            self.marks.retain(|&m| m < s || m > e);
+        } else {
+            let i = self.marks.partition_point(|&m| m < s);
+            self.marks.insert(i, s);
+        }
+    }
+    /// Lompat ke penanda berikut atau sebelumnya (memutar). Salah bila tidak ada penanda.
+    pub fn next_mark(&mut self, back: bool) -> bool {
+        let l = self.buf.line_of(self.cur);
+        let (s, e) = (self.buf.line_start(l), self.buf.line_end(l));
+        let found = if back {
+            self.marks.iter().rev().find(|&&m| m < s).or(self.marks.last())
+        } else {
+            self.marks.iter().find(|&&m| m > e).or(self.marks.first())
+        };
+        let Some(&m) = found else { return false };
+        let p = self.buf.line_start(self.buf.line_of(m.min(self.buf.len())));
+        self.goto(p, false);
+        self.want_col = None;
+        true
+    }
+    pub fn mark_lines(&self) -> Vec<usize> {
+        self.marks.iter().map(|&m| self.buf.line_of(m.min(self.buf.len()))).collect()
+    }
+    pub fn clear_marks(&mut self) {
+        self.marks.clear();
+    }
+
+    /// Tulis ulang indentasi awal tiap baris memakai spasi atau tab; mengembalikan jumlah baris yang berubah.
+    pub fn convert_indent(&mut self, spaces: bool) -> usize {
+        let mut edits = vec![];
+        for l in 0..self.buf.line_count() {
+            let (s, e) = (self.buf.line_start(l), self.buf.line_end(l));
+            let (mut i, mut col) = (s, 0);
+            while i < e && matches!(self.buf.byte(i), b' ' | b'\t') {
+                col = if self.buf.byte(i) == b'\t' { (col / self.tabw + 1) * self.tabw } else { col + 1 };
+                i += 1;
+            }
+            let new = if spaces {
+                vec![b' '; col]
+            } else {
+                let mut v = vec![b'\t'; col / self.tabw];
+                v.resize(v.len() + col % self.tabw, b' ');
+                v
+            };
+            if self.buf.slice(s, i) != new {
+                edits.push((s, i, new));
+            }
+        }
+        if edits.is_empty() {
+            return 0;
+        }
+        let line = self.buf.line_of(self.cur);
+        let col = self.col_of(self.cur);
+        self.begin();
+        for (a, b, new) in edits.iter().rev() {
+            self.replace(*a, *b, new, Kind::Other);
+        }
+        self.cur = self.pos_at(line, col);
+        self.end_group();
+        edits.len()
     }
 
     // ---------- sorotan ----------
@@ -695,6 +1027,20 @@ impl Doc {
     }
 
     pub fn ensure_visible(&mut self, rows: usize, cols: usize) {
+        if self.wrap > 0 {
+            self.left = 0;
+            let (l, s, _) = self.view_pos(self.cur);
+            if (l, s) < (self.top, self.top_sub) {
+                (self.top, self.top_sub) = (l, s);
+            } else {
+                let first = self.step((l, s), 1 - rows.max(1) as isize);
+                if (self.top, self.top_sub) < first {
+                    (self.top, self.top_sub) = first;
+                }
+            }
+            return;
+        }
+        self.top_sub = 0;
         let l = self.buf.line_of(self.cur);
         if l < self.top {
             self.top = l;
@@ -709,7 +1055,23 @@ impl Doc {
         }
     }
     pub fn clamp_top(&mut self, rows: usize) {
-        self.top = self.top.min(self.buf.line_count().saturating_sub(rows.max(1)));
+        if self.wrap == 0 {
+            self.top_sub = 0;
+            self.top = self.top.min(self.buf.line_count().saturating_sub(rows.max(1)));
+            return;
+        }
+        self.left = 0;
+        let last = self.buf.line_count() - 1;
+        self.top = self.top.min(last);
+        self.top_sub = self.top_sub.min(self.rows(self.top).len() - 1);
+        // Hanya dekat ujung dokumen posisi atas perlu dibatasi.
+        if last - self.top < rows {
+            let end = (last, self.rows(last).len() - 1);
+            let max = self.step(end, 1 - rows.max(1) as isize);
+            if (self.top, self.top_sub) > max {
+                (self.top, self.top_sub) = max;
+            }
+        }
     }
 }
 
@@ -749,10 +1111,11 @@ mod tests {
     fn find_replace() {
         let mut d = Doc::new(4);
         d.insert_text(b"Foo foo FOO bar", Kind::Other);
-        assert_eq!(d.find(b"foo", 1, false), Some(4));
-        assert_eq!(d.find(b"FOO", 0, false), Some(8));
-        assert_eq!(d.find(b"foo", 0, true), Some(8));
-        assert_eq!(d.replace_all(b"foo", b"x"), 3);
+        let f = |q: &str| Finder::new(q, Opts::default()).unwrap();
+        assert_eq!(d.find(&f("foo"), 1, false), Some((4, 7)));
+        assert_eq!(d.find(&f("FOO"), 0, false), Some((8, 11)));
+        assert_eq!(d.find(&f("foo"), 0, true), Some((8, 11)));
+        assert_eq!(d.replace_all(&f("foo"), "x"), 3);
         assert_eq!(text(&d), "x x x bar");
         d.undo();
         assert_eq!(text(&d), "Foo foo FOO bar");
@@ -770,5 +1133,78 @@ mod tests {
         d.indent(true, b"  ");
         d.indent(true, b"  ");
         assert_eq!(text(&d), "ab\nxy");
+    }
+    fn opts(case: bool, word: bool, regex: bool) -> Opts {
+        Opts { case, word, regex }
+    }
+    #[test]
+    fn search_options() {
+        let mut d = Doc::new(4);
+        d.insert_text(b"cat Cat concat\nx=12 y=345", Kind::Other);
+        let f = |q: &str, o| Finder::new(q, o).unwrap();
+        assert_eq!(d.find(&f("cat", opts(true, false, false)), 1, false), Some((11, 14)));
+        assert_eq!(d.find(&f("cat", opts(false, true, false)), 5, false), Some((0, 3)));
+        assert_eq!(d.find(&f("[0-9]+$", opts(false, false, true)), 0, false), Some((22, 25)));
+        assert_eq!(d.find(&f("^cat", opts(false, false, true)), 1, false), Some((0, 3)));
+        assert!(Finder::new("(", opts(false, false, true)).is_err());
+        let re = f(r"(\w)=(\d+)", opts(false, false, true));
+        assert_eq!(d.replacement(&re, 15, 19, r"$2\t$1").unwrap(), b"12\tx");
+        assert_eq!(d.replace_all(&re, "$2=$1"), 2);
+        assert_eq!(text(&d), "cat Cat concat\n12=x 345=y");
+        assert_eq!(d.replace_all(&f("^", opts(false, false, true)), "> "), 2);
+        assert_eq!(text(&d), "> cat Cat concat\n> 12=x 345=y");
+    }
+    #[test]
+    fn wrapping() {
+        assert_eq!(wrap_breaks(b"satu dua tiga", 9, 4), vec![9]);
+        assert_eq!(wrap_breaks(b"abcdefghij", 4, 4), vec![4, 8]);
+        assert_eq!(wrap_breaks("ééééé".as_bytes(), 2, 4), vec![4, 8]);
+        assert_eq!(wrap_breaks(b"\t\tab", 2, 4), vec![1, 2]);
+        let mut d = Doc::new(4);
+        d.insert_text(b"satu dua tiga empat\nlima", Kind::Other);
+        d.wrap = 9;
+        assert_eq!(*d.rows(0), vec![0, 9, 14]);
+        d.goto(2, false);
+        d.vert(1, false);
+        assert_eq!(d.cur, 11);
+        d.vert(1, false);
+        d.vert(1, false);
+        assert_eq!(d.cur, 22);
+        d.ensure_visible(2, 9);
+        assert_eq!((d.top, d.top_sub), (0, 2));
+        assert_eq!(d.scroll_extent(), (2, 4));
+    }
+    #[test]
+    fn bookmarks() {
+        let mut d = Doc::new(4);
+        d.insert_text(b"a\nb\nc", Kind::Other);
+        d.toggle_mark(1);
+        d.goto(0, false);
+        d.insert_text(b"nol\n", Kind::Other);
+        assert_eq!(d.mark_lines(), vec![2]);
+        d.goto(d.buf.line_start(2), false);
+        d.newline();
+        assert_eq!(d.mark_lines(), vec![3]);
+        d.insert_text(b"z", Kind::Type);
+        assert_eq!(d.mark_lines(), vec![3]);
+        d.goto(0, false);
+        assert!(d.next_mark(false));
+        assert_eq!(d.buf.line_of(d.cur), 3);
+        d.toggle_mark(3);
+        assert!(!d.next_mark(true));
+    }
+    #[test]
+    fn indentation_and_line_endings() {
+        let mut d = Doc::new(4);
+        d.insert_text(b"\ta\n\t  b\nc", Kind::Other);
+        assert_eq!(d.convert_indent(true), 2);
+        assert_eq!(text(&d), "    a\n      b\nc");
+        assert_eq!(d.convert_indent(false), 2);
+        assert_eq!(text(&d), "\ta\n\t  b\nc");
+        let mut d = Doc::from_text("a\n", 4);
+        d.crlf = true;
+        assert!(d.modified());
+        d.crlf = false;
+        assert!(!d.modified());
     }
 }

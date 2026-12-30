@@ -7,12 +7,15 @@ bilah status, kotak cari, dan dialog berkas memakai huruf proporsional DejaVu Sa
 Fitur:
 - Satu jendela: berkas yang dibuka lagi (mis. klik ganda di pengelola berkas) masuk sebagai tab baru dan jendelanya
   diangkat ke depan; `rpad -n` memaksa jendela baru
-- Bilah menu ala SciTE (Berkas, Sunting, Cari, Tampilan, Bahasa, Bantuan), bisa dengan mouse, F10, atau Alt+huruf
+- Bilah menu ala SciTE (Berkas, Sunting, Cari, Tampilan, Dokumen, Bahasa, Bantuan), bisa dengan mouse, F10, atau Alt+huruf
 - Dialog buka/simpan berkas di dalam jendela: daftar folder dan berkas, naik ke folder induk, klik ganda,
   cari-sambil-ketik, konfirmasi sebelum menimpa; daftar berkas terakhir di menu Berkas
 - Buka/simpan (simpan aman lewat berkas sementara + rename, izin berkas dipertahankan), banyak tab
 - Buffer gap (gap buffer) + indeks baris: memori ≈ ukuran berkas + 4 byte per baris
 - Undo/redo (ketikan dikelompokkan per kata), cari bertahap dengan smart-case, cari berikut/sebelumnya, ganti satu-satu atau semua\n- Navigasi langsung ke baris atau posisi baris:kolom melalui Ctrl+G; bilah status menampilkan jumlah byte dan baris pada seleksi
+- Bungkus baris (menu Tampilan), penanda baris (Ctrl+F2, F2, Shift+F2), simpan semua dan tutup semua
+- Opsi pencarian: peka huruf besar, kata utuh, ekspresi reguler (pengganti mendukung `$1`, `\n`, `\t`)
+- Menu Dokumen: indentasi tab atau spasi, lebar 2/4/8, konversi indentasi, akhir baris LF/CRLF
 - Nomor baris, sorot baris aktif, penyorotan sintaks sederhana: C/C++, Rust, Python, Shell, JavaScript/TypeScript/JSON,
   Go, Java/Kotlin, PHP, Lua, SQL, HTML/XML, CSS, berkas konfigurasi (juga deteksi shebang `#!`)
 - Pilih/salin/potong/tempel lewat papan klip X11 **CLIPBOARD** (kompatibel xterm, Mousepad, browser) dan **PRIMARY**
@@ -50,7 +53,7 @@ Daftar lengkap ada di menu **Bantuan → Pintasan keyboard** (F1). Yang utama:
 
 | Tombol | Aksi |
 |---|---|
-| F10, Alt+B/S/C/T/H/N | Buka menu Berkas/Sunting/Cari/Tampilan/Bahasa/Bantuan |
+| F10, Alt+B/S/C/T/D/H/N | Buka menu Berkas/Sunting/Cari/Tampilan/Dokumen/Bahasa/Bantuan |
 | Ctrl+N / Ctrl+O | Tab baru / dialog buka berkas |
 | Ctrl+S / Ctrl+Shift+S | Simpan / dialog simpan sebagai |
 | Ctrl+W / Ctrl+Q | Tutup tab / keluar (ditanya bila belum disimpan) |
@@ -59,6 +62,8 @@ Daftar lengkap ada di menu **Bantuan → Pintasan keyboard** (F1). Yang utama:
 | Ctrl+X / Ctrl+C / Ctrl+V (juga Shift+Del, Ctrl+Ins, Shift+Ins) | Potong / salin / tempel. Tanpa seleksi: seluruh baris |
 | Ctrl+F, F3 / Shift+F3 | Cari bertahap, cari berikut / sebelumnya (huruf kecil semua = tidak peka huruf besar) |
 | Ctrl+H atau Ctrl+R | Ganti (Enter/y = ganti, n = lewati, a = ganti semua) |
+| Alt+P / Alt+K / Alt+R | Opsi cari: peka huruf besar / kata utuh / ekspresi reguler |
+| Ctrl+F2 / F2 / Shift+F2 | Pasang atau lepas penanda / penanda berikutnya / sebelumnya |
 | Ctrl+G (atau Ctrl+L) / Ctrl+E | Ke baris atau baris:kolom / ke pasangan kurung |
 | Ctrl+D / Ctrl+K / Ctrl+/ | Gandakan baris / hapus baris / komentari baris |
 | Ctrl+Shift+U / Ctrl+U | Huruf besar / kecil |
@@ -111,7 +116,9 @@ RSS QEMU juga memuat cache terjemahan TCG, jadi angka ini batas atas. Mousepad A
   tetapi kunci mati (dead keys) dan IME CJK belum
 - Area editor memakai DejaVu Sans Mono, sedangkan menu memakai DejaVu Sans proporsional; karakter yang tidak ada di DejaVu Sans Mono (mis. CJK) tampil sebagai kotak.
   Karakter lebar ganda dianggap satu kolom
-- Tanpa bungkus baris (word wrap), tanpa regex, tanpa lipat kode (folding), tanpa panel output/menjalankan perintah, tanpa cetak
+- Regex memakai `regex-lite`: tanpa kelas Unicode (`\p{..}`), dan pengabaian huruf besar hanya untuk ASCII.
+  Baris beraksara kanan-ke-kiri tidak dibungkus. Penanda tidak disimpan setelah tab ditutup
+- Tanpa lipat kode (folding), tanpa panel output/menjalankan perintah, tanpa cetak
 - Berkas bukan UTF-8 dibuka dengan byte rusak diganti U+FFFD (ada peringatan); menyimpannya mengubah byte itu
 
 ## Project responsibilities
